@@ -15,6 +15,8 @@ teriac comes in two parts. Use either one, or both together:
 | **Does** | Installs and switches versions, plans and applies, gives each project its version | Plans every pull request, applies when people ask, with permissions, approvals and guardrails |
 | **Get it** | `npm install -g @marcdomain/teriac` | [Helm chart or Docker image](https://github.com/marcdomain/teriac/blob/main/packages/server/README.md#quick-start) |
 
+What's new in each version: [releases](https://github.com/marcdomain/teriac/releases) and [CHANGELOG.md](https://github.com/marcdomain/teriac/blob/main/CHANGELOG.md).
+
 ---
 
 ## teriac CLI

@@ -63,6 +63,34 @@ jobs:
             exit 1
           fi
 
+      - name: CHANGELOG.md has this version
+        run: node .github/release-notes.mjs "${{ github.ref_name }}" > /dev/null
+
       - run: npm publish --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  # The GitHub Release for this version: its CHANGELOG.md section and how to install it.
+  github-release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          node .github/release-notes.mjs "$TAG" > notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "teriac ${TAG#v}" --notes-file notes.md
+          else
+            gh release create "$TAG" --verify-tag --latest --title "teriac ${TAG#v}" --notes-file notes.md
+          fi
