@@ -2,6 +2,15 @@
 
 Each version ships the CLI on npm (`@marcdomain/teriac`) and teriac server's image (`ghcr.io/marcdomain/teriac-server`) and Helm chart (`oci://ghcr.io/marcdomain/charts/teriac-server`).
 
+## 0.4.0 (2026-11-30)
+
+- **Cloud roles per project:** each plan and apply gets short-lived credentials for the role you set in repos.yaml. Plans can use a read-only role and applies a write role, or one role for both, on AWS, Google Cloud or Azure. The server no longer needs long-lived cloud keys.
+  ```yaml
+  cloud:
+    aws: { plan_role: "arn:aws:iam::111111111111:role/teriac-plan", apply_role: "arn:aws:iam::111111111111:role/teriac-apply" }
+  ```
+  Needs teriac on an https URL, with `/.well-known/` reachable by your cloud. [Setup](https://github.com/marcdomain/teriac/blob/main/packages/server/README.md#cloud-roles-per-project)
+
 ## 0.3.3 (2026-11-28)
 
 - `teriac adopt` carries on when the AI request fails, using Terraform's own generated code (the PR says so).

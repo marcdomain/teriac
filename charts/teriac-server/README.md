@@ -4,7 +4,7 @@ Runs [teriac server](../../packages/server/README.md) on Kubernetes. It's pull r
 for Terraform, OpenTofu and Terragrunt, with per-project RBAC and approvers, drift alerts, and a
 dashboard.
 
-![teriac server: install with Helm or Docker, the PR comment with risk and approvals, apply, sign in with GitHub, and the dashboard with live output, runs, the emergency stop, metrics and unlocking, then AI help: the plan review, inline code review, teriac ask, AI on the dashboard, per-project settings and policy drafts, and teriac adopt bringing resources made by hand under Terraform as a PR, from a comment or the dashboard](docs/flow.gif)
+![teriac server: install with Helm or Docker, the PR comment with risk and approvals, apply, sign in with GitHub, and the dashboard with live output, runs, the emergency stop, metrics and unlocking, then AI help: the plan review, inline code review, teriac ask, AI on the dashboard, per-project settings and policy drafts, teriac adopt bringing resources made by hand under Terraform as a PR, from a comment or the dashboard, and cloud roles per project](docs/flow.gif)
 
 ## Install
 
@@ -55,12 +55,13 @@ Then:
 | None | `service.type` | Port-forward, or your own mesh routing |
 
 To expose only the webhooks publicly, narrow the rule. Reach the dashboard through an internal
-gateway or `kubectl port-forward`:
+gateway or `kubectl port-forward`. With cloud roles, also keep `/.well-known/` public, since your cloud fetches teriac's public keys there:
 
 ```yaml
 httpRoute:
   rules:
     - matches: [{ path: { type: PathPrefix, value: /events/ } }]
+    - matches: [{ path: { type: PathPrefix, value: /.well-known/ } }]   # only with cloud roles
 ```
 
 ## Dashboard sign-in
@@ -98,6 +99,7 @@ HttpOnly cookies. The chart generates the signing key once and keeps it across u
 | `backup.enabled` | `false` | Back up the database on `backup.schedule` (cron) to the backend you fill in: `backup.backend.s3.bucket`, `backup.backend.gcs.bucket` or `backup.backend.azure.container`. Old backups: a lifecycle rule on the bucket. An empty volume is restored on start. See [Backups](../../packages/server/README.md#backups) |
 | `serviceMonitor.enabled` | `false` | Prometheus scraping of `/metrics` |
 | `ai.provider` | `""` | AI help from Claude: `anthropic` (with `ai.existingSecret`), `bedrock`, `vertex` or `foundry`. Plan reviews, fixes for failed runs, drift decisions, `teriac ask`, policy drafts, and code for `teriac adopt`. See [AI help](../../packages/server/README.md#ai-help) |
+| `cloudRoles.signingKeySecret` | `""` | Cloud roles per project (`cloud:` in `repos`): plans and applies get short-lived credentials for the role you set, from a token teriac signs. The key is made on first use; or a Secret with key `private-key`. See [Cloud roles per project](../../packages/server/README.md#cloud-roles-per-project) |
 | `podDisruptionBudget.enabled` | `false` | Stop node drains from interrupting an apply |
 | `verticalPodAutoscaler.enabled` | `false` | Size CPU and memory from real usage (needs VPA in the cluster). `updateMode`: `Off` (recommendations only), `Initial` (default, applied on restart; never evicts), `Recreate`, or `InPlaceOrRecreate` (VPA 1.4+, Kubernetes 1.33+) |
 | `networkPolicy.enabled` | `false` | Allow inbound traffic only from `networkPolicy.ingressFrom` |

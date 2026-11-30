@@ -75,6 +75,13 @@ const parseConfig = (doc: Record<string, any>): RepoConfig => {
     };
   });
   for (const [i, r] of (doc.rules ?? []).entries()) if (r) r.ai = validateAiOverride(r.ai, `rules[${i}].ai`);
+  // Cloud roles are the server's to give (repos.yaml): a repo naming its own role would let a PR pick it.
+  const noCloud = (o: Record<string, any> | undefined, where: string) => {
+    if (o && 'cloud' in o) { delete o.cloud; warnings.push(`${where}: \`cloud\` is ignored here; set cloud roles in the server's repos.yaml`); }
+  };
+  noCloud(doc, 'teriac.yaml');
+  for (const [i, r] of (doc.rules ?? []).entries()) noCloud(r, `rules[${i}]`);
+  for (const [i, p] of (doc.projects ?? []).entries()) noCloud(p, `projects[${i}]`);
   const rules: ProjectRule[] = [
     ...(doc.rules ?? []),
     // Per-project rules match the project's name (or dir).

@@ -153,6 +153,7 @@ export interface RunContext {
   signal?: AbortSignal;                     // `teriac cancel`: stop this run
   sensitive?: string[];                     // values to hide from the start (apply: from its plan)
   hooks?: { pre?: Hook[]; post?: Hook[] };   // repos.yaml hooks around this plan or apply
+  notes?: string[];                         // shown first in the log (e.g. which cloud role the run uses)
 }
 
 // A command run around a plan or apply (server config only), in the project's folder.
@@ -233,6 +234,7 @@ const steps = (ctx: RunContext) => {
     return true;
   };
   const prepare = async (log: string[]) => {
+    for (const n of ctx.notes ?? []) { log.push(`[teriac] ${n}`); live(`[teriac] ${n}\n`); }
     // Terragrunt runs init itself.
     if (!tools.terragrunt) {
       const init = await run(['init', '-input=false', '-no-color'], log);

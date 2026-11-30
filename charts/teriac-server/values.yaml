@@ -72,6 +72,13 @@ ai:
     region: global
   # foundry: set ANTHROPIC_FOUNDRY_RESOURCE and ANTHROPIC_FOUNDRY_API_KEY in extraEnv / extraEnvFrom
 
+# Cloud roles per project (`cloud:` in repos), from a short-lived token teriac signs for each run.
+# The key is made on first use and kept on the volume; or bring your own. Clouds fetch the public
+# keys from <publicUrl>/.well-known/, so that path must be reachable from the internet.
+cloudRoles:
+  signingKeySecret: ""          # Secret with key `private-key` (RSA private key, PEM)
+  previousKeySecret: ""         # while rotating: Secret with key `public-key` (the old public key, PEM)
+
 # Contents of repos.yaml: rules, approvers, channels, people, drift schedules, and the
 # safety settings (risk, freezes, protected resources, secret scan, emergency access,
 # weekly summary). See packages/server/README.md. Mounted at /config/repos.yaml.

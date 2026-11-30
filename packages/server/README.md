@@ -445,6 +445,92 @@ A repo's own `teriac.yaml` is different: repo owners control it, so it can only 
 The check run also puts notes on the code: each resource block that will be destroyed or replaced,
 and each policy finding, shows up on its line in the PR's **Files changed**.
 
+## Cloud roles per project
+
+Instead of giving the server one set of cloud keys for everything, give each project its own
+roles: teriac signs a short-lived token for every run, and your cloud swaps it for the role you
+chose for that project and that kind of run. Plans can get a read-only role and applies a write
+role, so even a malicious PR whose plan runs code can't change anything, and a dev apply can never
+reach prod's account. The server needs no long-lived cloud keys.
+
+```yaml
+# repos.yaml: at the top (every repo), on a repo entry, or on a project rule (most specific wins)
+repos:
+  - id: github.com/acme/infra
+    projects:
+      - match: live/prod/**
+        cloud:
+          aws: { plan_role: "arn:aws:iam::111111111111:role/teriac-plan", apply_role: "arn:aws:iam::111111111111:role/teriac-apply" }
+      - match: live/dev/**
+        cloud:
+          aws: { role: "arn:aws:iam::222222222222:role/teriac" }      # one role for plans and applies
+```
+
+| Cloud | Settings |
+|---|---|
+| AWS | `role`, or `plan_role` and `apply_role` |
+| Google Cloud | `audience` (the workload identity provider: `//iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`), and `service_account`, or `plan_service_account` and `apply_service_account` (none: the pool's own identity) |
+| Azure | `tenant_id`, `subscription_id`, and `client_id`, or `plan_client_id` and `apply_client_id` |
+
+Plans, drift checks, `teriac adopt` and the read-only Terraform commands (`state list`, `show`,
+`output`, …) use the plan identity. Applies and the commands that edit the state (`import`,
+`state rm`, …) use the apply identity, and teriac signs an apply token only after its own checks
+pass: permissions, approvals, the lock, freezes and the reviewed plan. Each run's log starts with
+the role it used. Roles are set only in the server's `repos.yaml`; `cloud` in a repo's
+`teriac.yaml` is ignored, so a PR can't choose its own role.
+
+**How it works.** teriac is an OpenID Connect issuer at its public URL. It publishes its public
+keys at `/.well-known/openid-configuration` and `/.well-known/jwks.json` (these must be reachable
+from the internet, and the URL must be https). Each token lasts 15 minutes, is renewed while a long
+run lasts, and is deleted when the run ends. Its subject says exactly what the run is:
+
+```
+repo:acme/infra:project:live/prod:plan          # or :apply; a workspace other than default: live/prod@eu
+```
+
+Credentials already in the server's environment (`AWS_ACCESS_KEY_ID`, `AWS_PROFILE`,
+`GOOGLE_CREDENTIALS`, `ARM_CLIENT_SECRET`, …) are removed for these runs, so they can't win over
+the role. Terraform needs no changes: teriac sets `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`,
+`GOOGLE_APPLICATION_CREDENTIALS`, or `ARM_USE_OIDC` and `ARM_OIDC_TOKEN_FILE_PATH`, which the
+providers read. A provider's own `assume_role` still works on top.
+
+**AWS setup.** Add teriac as an identity provider once (IAM → Identity providers → OpenID Connect,
+URL `https://teriac.acme.dev`, audience `sts.amazonaws.com`), then trust it per role:
+
+```json
+{
+  "Effect": "Allow",
+  "Principal": { "Federated": "arn:aws:iam::111111111111:oidc-provider/teriac.acme.dev" },
+  "Action": "sts:AssumeRoleWithWebIdentity",
+  "Condition": { "StringEquals": {
+    "teriac.acme.dev:aud": "sts.amazonaws.com",
+    "teriac.acme.dev:sub": "repo:acme/infra:project:live/prod:plan"
+  } }
+}
+```
+
+The apply role's trust is the same with `:apply`. `StringLike` with `repo:acme/infra:project:live/*:plan`
+covers several projects. Give the plan role what plans read: `ReadOnlyAccess` works, but it can read
+data too (S3 objects, for example), so a narrower policy is better: describe and list for the
+services you use, plus your state backend (read the state, and write the lock).
+
+**Google Cloud.** Create a workload identity pool with an OIDC provider: issuer
+`https://teriac.acme.dev`, attribute mapping `google.subject=assertion.sub`. Then let
+`principal://iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/subject/repo:acme/infra:project:live/prod:plan`
+impersonate the plan service account (`roles/iam.workloadIdentityUser`), and the `:apply` subject
+the apply one.
+
+**Azure.** On the app registration or managed identity, add a federated credential: issuer
+`https://teriac.acme.dev`, subject `repo:acme/infra:project:live/prod:plan` (or `:apply`), audience
+`api://AzureADTokenExchange`.
+
+**The signing key** is made on first use and kept on the volume (`token-signing-key.pem`). To use
+your own, set `TERIAC_TOKEN_SIGNING_KEY` (or `_FILE`) to an RSA private key; in the chart,
+`cloudRoles.signingKeySecret`. To rotate it, set the new key and put the old public key in
+`TERIAC_TOKEN_SIGNING_KEY_PREVIOUS` (or `_FILE`; chart: `cloudRoles.previousKeySecret`) until runs
+started before the switch have finished. Whoever has this key can sign apply tokens, so guard it
+like the GitHub App key.
+
 ## AI help
 
 Optional help from Claude, off until you choose a provider. It only advises: it can raise a plan's

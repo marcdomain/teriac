@@ -19,6 +19,7 @@ import { avatarSource, roundAvatarPath } from './avatars.ts';
 import { plan as runPlan, apply as runApply, runTool, engineLabel, toolEnv, gitAuthEnv, type ToolResolver, type ToolSet } from './runner.ts';
 import { checkout as gitCheckout, checkoutBranch as gitCheckoutBranch } from './git.ts';
 import { adopt, adoptBody, adoptBranch, type AdoptTarget, type AdoptResult } from './adopt.ts';
+import { startCloudSession, withSession, type CloudConfig, type CloudSession, type RunKind, type TokenIssuer } from './cloud.ts';
 import { log } from './log.ts';
 import { evaluateRules, runCommands, stricter, type PolicyConfig, type PolicyResult } from './policies.ts';
 import { matchGlob } from './glob.ts';
@@ -179,6 +180,7 @@ export interface AppDeps {
   env?: NodeJS.ProcessEnv;
   live?: LiveLogs;                // live output for the dashboard
   ai?: Ai;                        // AI reviews and help (TERIAC_AI_PROVIDER)
+  issuer?: TokenIssuer | null;    // signs the per-run tokens for cloud roles (null: no https public URL)
 }
 
 // A -var-file (after `--`) must be a file inside the checkout, following symlinks: Terraform
@@ -357,6 +359,23 @@ const checkoutTools = (root: string, dirs: string[]) => {
 };
 
 const summaryOf = (run: Run | undefined): PlanSummary | null => (run?.summary ? JSON.parse(run.summary) as PlanSummary : null);
+
+// Cloud roles for a project, from repos.yaml only: the first matching project rule with `cloud`,
+// then the repo entry, then the top level. A repo's teriac.yaml can't set them.
+export const cloudFor = (config: ServerConfig, policy: RepoPolicy, project: Project): CloudConfig | null =>
+  policy.projects?.find(r => r.cloud && ruleMatches(r, project))?.cloud ?? policy.cloud ?? config.cloudPolicy ?? null;
+
+// Runs `fn` with short-lived credentials for the project's cloud roles (none set: no session).
+export const withCloud = async <T>(
+  deps: { config: ServerConfig; issuer?: TokenIssuer | null }, policy: RepoPolicy, repo: Repo, project: Project, kind: RunKind,
+  who: { pr: number; sha: string; actor: string; run?: number }, fn: (s: CloudSession | null) => Promise<T>,
+): Promise<T> => {
+  const cloud = cloudFor(deps.config, policy, project);
+  if (!cloud) return fn(null);
+  if (!deps.issuer) throw new Error('cloud roles need teriac on an https URL (TERIAC_PUBLIC_URL), where the cloud fetches its public keys');
+  const s = startCloudSession(deps.issuer, cloud, { repo: repo.fullName, project: project.name, workspace: project.workspace, kind, ...who }, join(deps.config.dataDir, 'tokens'));
+  try { return await fn(s); } finally { s.stop(); }
+};
 
 // PRs teriac opened itself, by branch: the commit it made and who it was for.
 export const rememberOwnPr = (store: Store, repo: Repo, branch: string, sha: string, forUser: string) =>
@@ -1031,9 +1050,9 @@ export class App {
     let raw: Awaited<ReturnType<typeof runTool>> | undefined;
     const ran = await this.inTurn(ctx, async () => {
       const tools = await this.tools(ctx, project);
-      raw = await runTool({
-        root: ctx.root, project, tools, planPath: this.planPath(ctx, project), env: this.env(ctx, project, user), timeoutMs: this.deps.config.runTimeoutMs,
-      }, toolArgs(cmd));
+      raw = await withCloud(this.deps, ctx.policy, ctx.repo, project, changes ? 'apply' : 'plan', { pr: ctx.pr.number, sha: ctx.pr.headSha, actor: user }, s => runTool({
+        root: ctx.root, project, tools, planPath: this.planPath(ctx, project), env: withSession(this.env(ctx, project, user), s), timeoutMs: this.deps.config.runTimeoutMs, notes: s?.notes,
+      }, toolArgs(cmd)));
     });
     if (!ran || !raw) return reply.say(`⏹️ \`${text}\` was cancelled before it started.`);
     // `state show` and `output` print values: hide anything that looks like a secret.
@@ -1153,11 +1172,11 @@ export class App {
       const planPath = this.planPath(ctx, project);
       const escape = varFileEscape(ctx.root, project, opts.extraArgs ?? []);
       if (escape) throw new Error(escape);
-      const r = await runPlan({
-        root: ctx.root, project, tools, planPath, env: this.env(ctx, project, user), timeoutMs: config.runTimeoutMs,
-        onOutput: live.write, onSensitive: live.sensitive, signal: abort.signal,
+      const r = await withCloud(this.deps, ctx.policy, ctx.repo, project, 'plan', { pr: ctx.pr.number, sha: ctx.pr.headSha, actor: user, run: runId }, s => runPlan({
+        root: ctx.root, project, tools, planPath, env: withSession(this.env(ctx, project, user), s), timeoutMs: config.runTimeoutMs,
+        onOutput: live.write, onSensitive: live.sensitive, signal: abort.signal, notes: s?.notes,
         hooks: { pre: ctx.policy.hooks?.pre_plan, post: ctx.policy.hooks?.post_plan },
-      }, opts);
+      }, opts));
       const destroys = r.summary ? r.summary.destroy + r.summary.replace : 0;
       let policy: PolicyResult | null = null;
       const pol = this.policyFor(ctx, project);
@@ -1412,11 +1431,11 @@ export class App {
       const s = this.deps.ai ? this.aiSettings(a.policy, repoConfig, project) : null;
       const settings = s?.features.includes('import') ? s : null;
       const patterns = [...(config.secretScan?.patterns ?? []), ...(a.policy.secret_patterns ?? [])];
-      const result = await this.limited(async () => adopt({
-        root, ctx: { root, project, tools: await this.deps.resolver.resolve(root, project), env, timeoutMs: config.runTimeoutMs },
+      const result = await this.limited(async () => withCloud(this.deps, a.policy, a.repo, project, 'plan', { pr: 0, sha: '', actor: who }, async s => adopt({
+        root, ctx: { root, project, tools: await this.deps.resolver.resolve(root, project), env: withSession(env, s), timeoutMs: config.runTimeoutMs },
         planDir: join(config.dataDir, 'adopt-plans', a.repo.host, a.repo.owner, a.repo.name), targets: a.targets,
         ai: this.deps.ai, settings, patterns,
-      }), `adopt:${repoKey}`);
+      })), `adopt:${repoKey}`);
       if (!result.ok) {
         audit(true, project.name, `failed: ${result.error}`);
         const out = result.output ? `\n\n<details><summary>Last plan output</summary>\n\n${fence(tail(scanSecrets(result.output, patterns).text, 12_000))}\n</details>` : '';
@@ -1900,7 +1919,7 @@ export class App {
       let sensitive: string[] = [];
       try { sensitive = sensitiveValues(JSON.parse(readFileSync(`${plan.planPath}.json`, 'utf-8'))); } catch { /* no saved plan JSON */ }
       live.sensitive(sensitive);
-      const r = await runApply({ root: ctx.root, project, tools, planPath: plan.planPath!, env: this.env(ctx, project, user), timeoutMs: config.runTimeoutMs, onOutput: live.write, onSensitive: live.sensitive, sensitive, hooks: { pre: ctx.policy.hooks?.pre_apply, post: ctx.policy.hooks?.post_apply } });
+      const r = await withCloud(this.deps, ctx.policy, ctx.repo, project, 'apply', { pr: ctx.pr.number, sha: ctx.pr.headSha, actor: user, run: runId }, s => runApply({ root: ctx.root, project, tools, planPath: plan.planPath!, env: withSession(this.env(ctx, project, user), s), timeoutMs: config.runTimeoutMs, onOutput: live.write, onSensitive: live.sensitive, sensitive, notes: s?.notes, hooks: { pre: ctx.policy.hooks?.pre_apply, post: ctx.policy.hooks?.post_apply } }));
       // The apply already happened, so "fail" mode can only hide the output here.
       const scanned = this.scan(ctx, r.output);
       this.auditSecrets(ctx, user, project, scanned.found, 'apply');

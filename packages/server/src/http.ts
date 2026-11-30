@@ -27,6 +27,7 @@ import { metrics } from './metrics.ts';
 import YAML from 'yaml';
 import { label, resolveAi, type Ai } from './ai.ts';
 import { christmas } from './season.ts';
+import { identities, type TokenIssuer } from './cloud.ts';
 import { log } from './log.ts';
 
 const MAX_BODY = 25 * 1024 * 1024; // GitHub's webhook limit
@@ -112,6 +113,7 @@ export interface HttpDeps {
   backups?: BackupScheduler;                  // scheduled database backups (TERIAC_BACKUP_*)
   ai?: Ai;                                    // AI answers and policy drafts (TERIAC_AI_PROVIDER)
   aiLimiter?: RateLimiter;
+  issuer?: TokenIssuer | null;                // cloud roles: the public keys clouds check tokens with
 }
 
 // The guardrails in force, for the dashboard: freezes (on now or not), protected resources,
@@ -147,6 +149,14 @@ const safetySummary = (c: ServerConfig | undefined, now = new Date()) => {
         ]),
       ],
     } : null,
+    // Cloud roles: each level of repos.yaml that sets `cloud`, with the identity plans and applies get.
+    cloud: [
+      ...(c.cloudPolicy ? [{ scope: 'server', match: '*', set: c.cloudPolicy }] : []),
+      ...c.repos.flatMap(r => [
+        ...(r.cloud ? [{ scope: 'repo', match: r.id, set: r.cloud }] : []),
+        ...(r.projects ?? []).filter(p => p.cloud).map(p => ({ scope: 'project', match: `${r.id} · ${p.match}`, set: p.cloud! })),
+      ]),
+    ].map(l => ({ scope: l.scope, match: l.match, plan: identities(l.set, 'plan'), apply: identities(l.set, 'apply') })),
   };
 };
 
@@ -232,6 +242,11 @@ export const createHttpServer = (deps: HttpDeps): Server => {
     if (req.method === 'GET' && url.pathname === '/healthz') return send(res, 200, { ok: true });
     if (req.method === 'GET' && url.pathname === '/readyz') {
       return deps.ready() ? send(res, 200, { ok: true }) : send(res, 503, { ok: false });
+    }
+    // Cloud roles: the cloud fetches these, signed out, to check teriac's tokens (public keys only).
+    if (req.method === 'GET' && deps.issuer && (url.pathname === '/.well-known/openid-configuration' || url.pathname === '/.well-known/jwks.json')) {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=300', 'X-Content-Type-Options': 'nosniff' });
+      return res.end(JSON.stringify(url.pathname.endsWith('jwks.json') ? deps.issuer.jwks() : deps.issuer.discovery()));
     }
     if (req.method === 'GET' && url.pathname === '/assets/spinner.gif' && SPINNER) {
       res.writeHead(200, { 'Content-Type': 'image/gif', 'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff' });

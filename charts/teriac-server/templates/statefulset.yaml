@@ -153,6 +153,16 @@ spec:
               value: {{ $.Values.ai.vertex.region | default "global" | quote }}
             {{- end }}
             {{- end }}
+            {{- with .Values.cloudRoles.signingKeySecret }}
+            - name: TERIAC_TOKEN_SIGNING_KEY
+              valueFrom:
+                secretKeyRef: { name: {{ . | quote }}, key: private-key }
+            {{- end }}
+            {{- with .Values.cloudRoles.previousKeySecret }}
+            - name: TERIAC_TOKEN_SIGNING_KEY_PREVIOUS
+              valueFrom:
+                secretKeyRef: { name: {{ . | quote }}, key: public-key }
+            {{- end }}
             {{- if .Values.backup.enabled }}
             {{- $type := include "teriac.backupType" . }}
             {{- $sec := index .Values.backup.backend $type }}

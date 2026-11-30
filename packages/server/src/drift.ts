@@ -18,7 +18,8 @@ import type { Ai, AiSettings } from './ai.ts';
 import type { RepoConfig } from './repoConfig.ts';
 import { notifyAll, type DriftReport, type ProjectDrift } from './notify.ts';
 import { matchGlob } from './glob.ts';
-import { KeyedQueue, rememberOwnPr } from './app.ts';
+import { KeyedQueue, rememberOwnPr, withCloud } from './app.ts';
+import { withSession, type TokenIssuer } from './cloud.ts';
 import { log } from './log.ts';
 
 export interface ScheduleEntry {
@@ -43,6 +44,7 @@ export interface DriftDeps {
   now?: () => Date;
   ai?: Ai;                          // AI decisions on drift the rules can't fix (TERIAC_AI_PROVIDER)
   aiSettings?: (policy: RepoPolicy, repoConfig: RepoConfig | null, project: Project) => AiSettings | null;
+  issuer?: TokenIssuer | null;      // cloud roles: drift checks use the project's plan role
 }
 
 export interface DriftResult {
@@ -241,7 +243,8 @@ export class DriftScheduler {
         TF_PLUGIN_CACHE_DIR: join(config.dataDir, 'plugin-cache'),
         TERIAC_PROJECT: project.name, TERIAC_WORKSPACE: project.workspace, TERIAC_REPO: e.repo.fullName, TERIAC_BRANCH: e.branch,
       });
-      const base = { root, project, tools, env, timeoutMs: config.runTimeoutMs };
+      return await withCloud(this.deps, e.policy, e.repo, project, 'plan', { pr: 0, sha: '', actor: 'teriac' }, async s => {
+      const base = { root, project, tools, env: withSession(env, s), timeoutMs: config.runTimeoutMs, notes: s?.notes };
 
       const refresh = await runPlan({ ...base, planPath: join(planDir, `${slug(project.name)}.drift.tfplan`) }, { refreshOnly: true, noLock: true });
       if (!refresh.ok) return { project: project.name, engine, drift: [], pending: null, lastApply, error: lastLines(refresh.output) };
@@ -269,6 +272,7 @@ export class DriftScheduler {
       const result: ProjectDrift = { project: project.name, engine, drift, pending, lastApply };
       if (drift.length && e.spec.fix_pr && refresh.plan) await this.fixPr(e, root, project, refresh.plan, drift, result, repoConfig);
       return result;
+      });
     } catch (err) {
       return { project: project.name, engine, drift: [], pending: null, lastApply, error: (err as Error).message };
     }
