@@ -484,3 +484,7 @@ form.adopt button { justify-self: start; }
 .adopt-list:empty { display: none; }
 .adopt-jobs { list-style: none; margin: 0; padding: 12px 18px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
 @media (max-width: 640px) { form.adopt .adopt-row { grid-template-columns: 1fr; } }
+
+/* Cloud roles card */
+.cloud-id { overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.5; }
+.cloud-id + .cloud-id { margin-top: 6px; }

@@ -492,6 +492,21 @@ aws_iam_role.deploy deploy-bot"></textarea></label>
       <div class="adopt-list">${adoptJobs(adopt.jobs)}</div></div>`;
   };
 
+  // Cloud roles (repos.yaml `cloud`): which identity plans and applies get, per level.
+  const cloudCard = (levels) => {
+    if (!levels?.length) return '';
+    const who = (i) => [
+      i.aws && (() => { const m = /^arn:[^:]+:iam::(\d+):role\/(.+)$/.exec(i.aws); return `<div class="cloud-id"><span class="pill">AWS</span> <span class="mono">${esc(m ? m[2] : i.aws)}</span>${m ? `<div class="muted small">account ${esc(m[1])}</div>` : ''}</div>`; })(),
+      i.gcp !== undefined && `<div class="cloud-id"><span class="pill">GCP</span> <span class="mono">${esc(i.gcp ?? 'workload identity pool')}</span></div>`,
+      i.azure && `<div class="cloud-id"><span class="pill">Azure</span> <span class="mono">${esc(i.azure)}</span><div class="muted small">client ID</div></div>`,
+    ].filter(Boolean).join('');
+    const same = (l) => JSON.stringify(l.plan) === JSON.stringify(l.apply);
+    return `<div class="card"><div class="card-head"><h2>Cloud roles</h2><span class="muted small">a short-lived token per run · the first matching project rule wins, then the repo, then the server</span></div>
+      ${table(['Level', 'Applies to', 'Plans use', 'Applies use'], levels.map(l => `<tr class="wrap">
+        <td>${esc(l.scope)}</td><td class="mono">${esc(l.match)}</td><td>${who(l.plan)}</td>
+        <td>${same(l) ? '<span class="muted">the same</span>' : who(l.apply)}</td></tr>`), '')}</div>`;
+  };
+
   const views = {
     async overview() {
       const [runs, locks, drift, schedules, safety, applies] = await Promise.all([
@@ -708,6 +723,7 @@ aws_iam_role.deploy deploy-bot"></textarea></label>
             <td>${yes(x.verifyPlan)}</td><td>${esc(x.secretScan || g.secretScan.mode)}</td>
           </tr>`), 'No repos.')}</div>
         ${aiCardGuard(g.ai, aiSrv)}
+        ${cloudCard(g.cloud)}
         ${canDraft ? `<div class="card ai"><div class="card-head"><h2>Draft a policy with AI</h2><span class="muted small">checked against its own tests · paste into repos.yaml yourself</span></div>
           <form class="ai-ask" data-policy><input name="q" maxlength="4000" placeholder="No public S3 buckets in prod, and RDS keeps backups for at least 7 days" autocomplete="off" required ${isAdmin() ? '' : 'disabled title="Admins only"'}><button type="submit" ${isAdmin() ? '' : 'disabled'}>Draft</button></form>
           <div class="ai-answer" hidden></div></div>` : ''}`;

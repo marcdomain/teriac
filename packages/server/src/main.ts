@@ -1,6 +1,6 @@
 // teriac-server entry point.
 import { join } from 'node:path';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { loadConfig } from './config.ts';
 import { log, addSecret, addSecretsFromEnv } from './log.ts';
 
@@ -63,7 +63,15 @@ const store = new Store(dbPath);
 const { Ai } = await import('./ai.ts');
 const ai = config.ai ? new Ai(config.ai) : undefined;
 if (config.ai) log.info('AI help on', { provider: config.ai.provider, model: config.ai.model, features: config.ai.features });
-const app = new App({ config, store, resolver: teriacResolver(config.defaultVersion), ai });
+// Cloud roles (`cloud` in repos.yaml): teriac signs a short-lived token per run.
+const usesCloud = !!(config.cloudPolicy || config.repos.some(r => r.cloud || r.projects?.some(p => p.cloud)));
+const { loadIssuer } = await import('./cloud.ts');
+const issuer = usesCloud ? loadIssuer(config.publicUrl, config.dataDir, process.env) : null;
+if (usesCloud && !issuer) log.error('cloud roles are set in repos.yaml, but TERIAC_PUBLIC_URL is not https: clouds only trust tokens from an https issuer, so those runs will fail');
+// Token files a crash left behind (they expire within 15 minutes anyway).
+rmSync(join(config.dataDir, 'tokens'), { recursive: true, force: true });
+if (issuer) log.info('cloud roles on', { issuer: issuer.issuer, jwks: `${issuer.issuer}/.well-known/jwks.json` });
+const app = new App({ config, store, resolver: teriacResolver(config.defaultVersion), ai, issuer });
 const adapters = { github: config.github ? new GitHubAdapter(config.github) : undefined };
 const drift = new DriftScheduler({
   config, store, resolver: teriacResolver(config.defaultVersion),
@@ -71,6 +79,7 @@ const drift = new DriftScheduler({
   limited: fn => app.limited(fn),
   ai,
   aiSettings: (policy, repoConfig, project) => app.aiSettings(policy, repoConfig, project),
+  issuer,
 });
 // Downloads of OpenTofu and Terragrunt from GitHub use the App's token (higher limits,
 // and no anonymous-request timeouts), unless GITHUB_TOKEN is set. Installation tokens
@@ -109,7 +118,7 @@ const backups = config.backup && remote ? new BackupScheduler({
 let ready = false;
 let stopping = false;
 const server = createHttpServer({
-  app, store, adapters, drift, auth: config.auth, ai,
+  app, store, adapters, drift, auth: config.auth, ai, issuer,
   platforms: config.github ? { [config.github.host]: 'github' } : {},
   people: config.people,
   avatars: new Avatars(config.dataDir, config.github ? { [config.github.host]: 'github' } : {}),

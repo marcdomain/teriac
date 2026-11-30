@@ -6,6 +6,7 @@ import YAML from 'yaml';
 import { parseCron, validTimeZone } from './cron.ts';
 import { parseBackup, type BackupConfig } from './backup.ts';
 import { loadAiConfig, validateAiOverride, type AiConfig, type AiOverride } from './ai-config.ts';
+import { validateCloud, type CloudConfig } from './cloud.ts';
 import { randomBytes } from 'node:crypto';
 import type { AuthConfig, DashboardUser } from './auth.ts';
 import { REACTIONS, type Ack } from './vcs/types.ts';
@@ -44,6 +45,7 @@ export interface ProjectRule {
   apply_requirements?: Requirement[];
   two_person_rule?: boolean;                  // the PR author may not apply
   ai?: AiOverride;                            // AI help for matching projects (first matching rule with one)
+  cloud?: CloudConfig;                        // cloud roles for matching projects (first matching rule with one)
 }
 
 export interface RepoPolicy {
@@ -83,6 +85,7 @@ export interface RepoPolicy {
   projects?: ProjectRule[];
   drift?: DriftSchedule[];                    // server-side schedules (id must be one repo)
   ai?: AiOverride;                            // AI help for this repo
+  cloud?: CloudConfig;                        // cloud roles for this repo's projects
 }
 
 // ---- drift detection ----
@@ -133,6 +136,7 @@ export interface ServerPolicy {
   summary?: SummaryConfig;
   keyRotation?: KeyRotationConfig;
   aiPolicy?: AiOverride;                      // `ai`: AI help everywhere, before repo and project settings
+  cloudPolicy?: CloudConfig;                  // `cloud`: roles for every repo without its own
 }
 
 // key_rotation in repos.yaml: remind people to rotate the GitHub App key every N days.
@@ -185,6 +189,7 @@ export interface ServerConfig {
   backup?: BackupConfig;                  // scheduled database backups (TERIAC_BACKUP_*)
   ai?: AiConfig;                          // AI reviews and help (TERIAC_AI_*), off unless a provider is set
   aiPolicy?: AiOverride;                  // `ai` at the top of repos.yaml
+  cloudPolicy?: CloudConfig;              // `cloud` at the top of repos.yaml
   seasonalLogo?: boolean;                 // TERIAC_SEASONAL_LOGO (default on): the Christmas hat in season
 }
 
@@ -299,6 +304,7 @@ export const parseServerPolicy = (text: string): ServerPolicy => {
     summary: validateSummary(doc.summary, 'summary', channels),
     keyRotation: validateKeyRotation(doc.key_rotation, channels),
     aiPolicy: validateAiOverride(doc.ai, 'ai'),
+    cloudPolicy: validateCloud(doc.cloud, 'cloud'),
   };
 };
 
@@ -421,9 +427,11 @@ export const parseReposYaml = (text: string): RepoPolicy[] => {
     validateFreezes(repo.freezes, `${at}.freezes`);
     validateProtected(repo.protected, `${at}.protected`);
     repo.ai = validateAiOverride(repo.ai, `${at}.ai`);
+    repo.cloud = validateCloud(repo.cloud, `${at}.cloud`);
     for (const [j, p] of asList<ProjectRule>(repo.projects, `repos[${i}].projects`).entries()) {
       if (typeof p.match !== 'string') throw new Error(`repos[${i}].projects[${j}].match is required`);
       p.ai = validateAiOverride(p.ai, `repos[${i}].projects[${j}].ai`);
+      p.cloud = validateCloud(p.cloud, `repos[${i}].projects[${j}].cloud`);
       for (const action of Object.keys(p.permissions ?? {})) {
         if (!ACTIONS.includes(action as Action)) throw new Error(`repos[${i}].projects[${j}]: unknown action "${action}"`);
       }
@@ -546,6 +554,7 @@ export const loadConfig = (env: NodeJS.ProcessEnv = process.env): ServerConfig =
     auth: loadAuth(env, publicUrl, policy.users),
     ai: loadAiConfig(env),
     aiPolicy: policy.aiPolicy,
+    cloudPolicy: policy.cloudPolicy,
     seasonalLogo: parseBool(env.TERIAC_SEASONAL_LOGO, 'TERIAC_SEASONAL_LOGO') ?? true,
   };
 };
