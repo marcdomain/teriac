@@ -96,7 +96,7 @@ repos: {}
 #          ai: { enabled: true, features: [review, fix] }
 #      # Plans and locks
 #      autoplan: true                     # plan changed projects on every push
-#      autoplan_ignore: ["utils/**"]      # changes to these alone start no plan
+#      autoplan_ignore: ["utils/**"]      # changes here never start a plan; other changed files still do
 #      lock: plan_and_apply               # plans and applies take the lock; apply: only applies do
 #      plan_drafts: false                 # plan draft PRs too
 #      allow_targets: true                # teriac plan -t <address>

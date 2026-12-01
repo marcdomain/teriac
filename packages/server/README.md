@@ -213,7 +213,7 @@ repos:
     checkout: merge              # plan the PR merged into its base branch; default "branch" (the PR's own commit)
     automerge: { method: squash, delete_branch: true }   # or true (merge commit)
     lock: plan_and_apply         # default: plans and applies take the project's lock; "apply": only applies do
-    autoplan_ignore: ["common/**", "**/*.md"]            # changes to these alone start no automatic plan
+    autoplan_ignore: ["common/**", "**/*.md"]            # changes here never start an automatic plan
     notify_applies: [infra-alerts]                       # every apply here, done or failed
     log_retention_days: 30       # clear this repo's run logs 30 days after a PR's last apply
     remind_unmerged: { after_hours: 24, notify: [infra-alerts], comment: true }
@@ -307,11 +307,15 @@ reads), turn them off; `teriac plan -p <project>` still plans it.
 # repos.yaml
 repos:
   - id: github.com/acme/infra
-    autoplan_ignore: ["common/tags.tf", "docs/**"]   # changes to these alone plan nothing
+    autoplan_ignore: ["common/tags.tf", "docs/**"]   # changes here never start a plan
     projects:
       - match: live/prod/**
         autoplan: false                              # these projects plan only on request
 ```
+
+Ignored files are left out when teriac works out what a PR affects; the PR's other files still
+count. A PR changing `common/tags.tf` and `live/dev/app/main.tf` plans `live/dev/app` (whose plan
+includes the new `common/tags.tf`), not every project that uses `common/tags.tf`.
 
 In a repo's `teriac.yaml`, `autoplan_ignore` (top level) adds to the server's list, and
 `autoplan: false` goes on a project. `autoplan: false` on a repo entry turns automatic plans off
