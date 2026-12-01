@@ -4,11 +4,13 @@ Each version ships the CLI on npm (`@marcdomain/teriac`) and teriac server's ima
 
 ## 0.4.1 (2026-12-01)
 
-- **`autoplan_ignore`** and **`autoplan: false` on project rules:** changes to shared files, or chosen projects, no longer start automatic plans that lock every project. `teriac plan -p` still plans them.
-- **`lock: apply`:** plans no longer take the project's lock; only applies do. Several PRs can plan the same project while they're reviewed.
+- New settings, off by default (nothing changes until you set them):
+  - `autoplan_ignore: [globs]`: changes to these files never start an automatic plan; the PR's other files still do.
+  - `autoplan: false` on a project rule: that project plans only on `teriac plan -p`.
+  - `lock: apply`: plans don't take the project's lock, so several PRs can plan the same project; applies still take it. The default, `lock: plan_and_apply`, works as before.
+- **An applied change can't be undone by another PR:** while a PR's apply isn't merged, no other PR can apply that project, whatever the lock (even after a dashboard unlock); once it merges, a branch without it can't apply until it's updated (or with `checkout: merge`).
 - An out-of-date plan is refused: if another PR applied the project after the plan was made, teriac asks for a new plan.
-- **An applied change can't be undone by another PR:** while a PR's apply isn't merged, other PRs can't apply that project, even after a dashboard unlock; and once it merges, a branch without it can't apply until it's updated (or with `checkout: merge`).
-- `unlock_after_apply` is deprecated: it still works, but other PRs now wait for the merge to apply anyway. Use `lock: apply` to let them plan.
+- `unlock_after_apply` is deprecated: it still works, but other PRs wait for the merge to apply anyway. Use `lock: apply` to let them plan.
 
 ## 0.4.0 (2026-11-30)
 
