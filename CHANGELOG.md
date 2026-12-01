@@ -7,6 +7,7 @@ Each version ships the CLI on npm (`@marcdomain/teriac`) and teriac server's ima
 - **`autoplan_ignore`** and **`autoplan: false` on project rules:** changes to shared files, or chosen projects, no longer start automatic plans that lock every project. `teriac plan -p` still plans them.
 - **`lock: apply`:** plans no longer take the project's lock; only applies do. Several PRs can plan the same project while they're reviewed.
 - An out-of-date plan is refused: if another PR applied the project after the plan was made, teriac asks for a new plan.
+- **An applied change can't be undone by another PR:** while a PR's apply isn't merged, other PRs can't apply that project, even after `unlock_after_apply` or a dashboard unlock; and once it merges, a branch without it can't apply until it's updated (or with `checkout: merge`).
 
 ## 0.4.0 (2026-11-30)
 

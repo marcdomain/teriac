@@ -234,8 +234,18 @@ repos:
   refused merge is reported with GitHub's reason.
 - **`unlock_after_apply`.** Unlock, merge and close always free a project and delete its saved
   plan and live output. Apply is different: by default the project stays locked to its PR until
-  it merges or closes, so another PR can't undo an apply that was never merged. `true` frees each
-  project once it's applied. A failed apply always keeps the lock.
+  it merges or closes. `true` frees the lock once the project is applied, so other PRs can plan it;
+  they still can't apply it until this PR merges (see below). A failed apply always keeps the lock.
+- **An applied change can't be undone by another PR**, whatever `lock`, `unlock_after_apply` or a
+  dashboard unlock did to the lock:
+  - while a PR has applied a project and isn't merged, no other PR can apply that project or edit
+    its state (a failed apply counts: it may have changed things);
+  - once that PR merges, a PR whose branch doesn't include it can't apply the project until the
+    branch is updated (not needed with `checkout: merge`, whose plan already includes it);
+  - a PR closed without merging after an apply gets a note: the next apply from another PR will
+    undo its changes.
+- **`checkout: merge`** plans the PR as GitHub would merge it into the current base branch. A PR
+  with conflicts isn't planned until they're resolved.
 - **`lock`.** By default (`plan_and_apply`) plans and applies take the project's lock, so only one PR at a time can plan and
   apply a project. A PR that changes a shared file can then lock many projects while it's reviewed.
   With `lock: apply`, plans take no lock: several PRs can plan the same project, and the lock is

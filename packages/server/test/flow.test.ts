@@ -719,3 +719,68 @@ test('stale plans are refused with the default lock too (after an unlock let ano
   assert.equal(store.latestRuns('github.com/acme/infra', 70, 'apply').length, 0);
   await app.handle(gh, { kind: 'pr_closed', repo, pr: pr(70, 'bob'), merged: false });
 });
+
+test('loophole: unlock_after_apply frees the lock, but nobody else applies until the applied PR merges', async () => {
+  const policy = (app as any).deps.config.repos[0];
+  const key = 'github.com/acme/infra';
+  store.releaseLock(key, 'envs/dev', 'default');
+  policy.unlock_after_apply = true;
+  try {
+    for (const n of [80, 81]) { gh.prs.set(n, pr(n, 'bob')); gh.files.set(n, ['envs/dev/main.tf']); gh.reviewsByPr.set(n, [{ user: 'carol', state: 'approved', commitSha: head }]); }
+    await app.handle(gh, { kind: 'pr_opened', repo, pr: pr(80, 'bob') });
+    await comment(80, 'erin', 'teriac apply -p envs/dev');
+    assert.equal(store.latestRuns(key, 80, 'apply').at(-1)?.status, 'success');
+    assert.equal(store.getLock(key, 'envs/dev', 'default'), null, 'unlock_after_apply freed the lock');
+    // #81 may plan (the lock is free)…
+    await app.handle(gh, { kind: 'pr_opened', repo, pr: pr(81, 'bob') });
+    assert.equal(store.latestRuns(key, 81, 'plan').at(-1)?.status, 'success');
+    // …but not apply or edit the state: #80's change isn't on the base branch yet.
+    await comment(81, 'erin', 'teriac apply -p envs/dev');
+    assert.match(gh.comments.filter(c => c.pr === 81).at(-1)!.body, /#80 applied `envs\/dev` and isn't merged yet, so applying this PR could undo it/);
+    assert.equal(store.latestRuns(key, 81, 'apply').length, 0);
+    await comment(81, 'erin', 'teriac taint -p envs/dev terraform_data.app');
+    assert.match(gh.comments.filter(c => c.pr === 81).at(-1)!.body, /#80 applied `envs\/dev` and isn't merged yet/);
+    // A dashboard unlock doesn't open the gap either.
+    store.releaseLock(key, 'envs/dev', 'default');
+    await comment(81, 'erin', 'teriac apply -p envs/dev');
+    assert.equal(store.latestRuns(key, 81, 'apply').length, 0);
+    // #80 closes without merging: it says what that means, and #81 may go ahead.
+    await app.handle(gh, { kind: 'pr_closed', repo, pr: pr(80, 'bob'), merged: false });
+    assert.match(gh.comments.filter(c => c.pr === 80).at(-1)!.body, /applied `envs\/dev` and was closed without merging.*next apply .* will undo this PR's changes/);
+    await comment(81, 'erin', 'teriac apply -p envs/dev');
+    assert.equal(store.latestRuns(key, 81, 'apply').at(-1)?.status, 'success');
+    await app.handle(gh, { kind: 'pr_closed', repo, pr: pr(81, 'bob'), merged: true });
+    assert.equal(store.appliedUnmerged(key, 'envs/dev', 'default'), null, 'merging clears it');
+  } finally {
+    delete policy.unlock_after_apply;
+  }
+});
+
+test('loophole: a branch missing a merged, applied change can\'t apply over it (unless checkout: merge)', async () => {
+  const policy = (app as any).deps.config.repos[0];
+  const key = 'github.com/acme/infra';
+  store.releaseLock(key, 'envs/dev', 'default');
+  // #90 applies envs/dev and merges.
+  gh.prs.set(90, pr(90, 'bob')); gh.files.set(90, ['envs/dev/main.tf']); gh.reviewsByPr.set(90, [{ user: 'carol', state: 'approved', commitSha: head }]);
+  await app.handle(gh, { kind: 'pr_opened', repo, pr: pr(90, 'bob') });
+  await comment(90, 'erin', 'teriac apply -p envs/dev');
+  assert.equal(store.latestRuns(key, 90, 'apply').at(-1)?.status, 'success');
+  await app.handle(gh, { kind: 'pr_closed', repo, pr: pr(90, 'bob'), merged: true });
+  // #91 branched before #90 merged: the base branch has #90's commit, this branch doesn't.
+  (gh as any).compare = async () => ({ files: [{ path: 'envs/dev/main.tf', status: 'modified', blob: 'x' }], commits: [{ sha: 'c90', message: 'Merge pull request #90', author: 'bob', pr: 90 }], truncated: false });
+  try {
+    gh.prs.set(91, pr(91, 'bob')); gh.files.set(91, ['envs/dev/main.tf']); gh.reviewsByPr.set(91, [{ user: 'carol', state: 'approved', commitSha: head }]);
+    await app.handle(gh, { kind: 'pr_opened', repo, pr: pr(91, 'bob') });
+    await comment(91, 'erin', 'teriac apply -p envs/dev');
+    assert.match(gh.comments.filter(c => c.pr === 91).at(-1)!.body, /#90 applied `envs\/dev` and merged into `main` after this branch started; applying this branch would undo it/);
+    assert.equal(store.latestRuns(key, 91, 'apply').length, 0);
+    // With checkout: merge the plan already has #90's code, so that check doesn't apply.
+    // (The fake git server has no GitHub merge refs, so this asks the check directly.)
+    const risks = await (app as any).revertRisks({ repoKey: key, policy: { checkout: 'merge' }, pr: { number: 91, baseRef: 'main' }, projects: [] }, { name: 'envs/dev', workspace: 'default' });
+    assert.deepEqual(risks, []);
+  } finally {
+    delete (gh as any).compare;
+    delete policy.checkout;
+    await app.handle(gh, { kind: 'pr_closed', repo, pr: pr(91, 'bob'), merged: true });
+  }
+});

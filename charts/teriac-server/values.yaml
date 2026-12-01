@@ -103,7 +103,7 @@ repos: {}
 #      allow_extra_args: false            # teriac plan -- -var=... (safe flags only)
 #      allow_state_changes: true          # import, taint, state rm/mv, force-unlock from PRs
 #      allow_fork_prs: false
-#      checkout: branch                   # merge: plan the PR merged into its base branch
+#      checkout: branch                   # merge: plan the PR merged into its base branch (conflicts: no plan)
 #      # Approvals and branches
 #      apply_requirements: [approved, mergeable]
 #      reapprove_on_change: true          # a new commit needs a fresh approval
@@ -111,7 +111,7 @@ repos: {}
 #      stale_base: warn                   # off, warn or block: base changed this project's files
 #      verify_plan: true                  # apply only the exact plan file reviewed
 #      # After apply
-#      unlock_after_apply: false          # true: free the project once applied, before merge
+#      unlock_after_apply: false          # true: others may plan once applied; applying still waits for the merge
 #      automerge: false                   # or { method: squash, delete_branch: true }
 #      notify_applies: [infra-alerts]
 #      remind_unmerged: { after_hours: 24, notify: [infra-alerts] }
