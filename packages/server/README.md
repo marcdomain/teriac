@@ -212,7 +212,6 @@ repos:
     allow_fork_prs: false        # default: PRs from forks are refused (they'd run outside code with your credentials)
     checkout: merge              # plan the PR merged into its base branch; default "branch" (the PR's own commit)
     automerge: { method: squash, delete_branch: true }   # or true (merge commit)
-    unlock_after_apply: false    # default: an applied project stays locked to its PR until it merges or closes
     lock: plan_and_apply         # default: plans and applies take the project's lock; "apply": only applies do
     autoplan_ignore: ["common/**", "**/*.md"]            # changes to these alone start no automatic plan
     notify_applies: [infra-alerts]                       # every apply here, done or failed
@@ -232,20 +231,18 @@ repos:
   project with planned changes at the current commit is applied and nothing failed. Only that
   commit is merged: a newer push makes GitHub refuse it. Branch protection still applies; a
   refused merge is reported with GitHub's reason.
-- **`unlock_after_apply`.** Unlock, merge and close always free a project and delete its saved
-  plan and live output. Apply is different: by default the project stays locked to its PR until
-  it merges or closes. `true` frees the lock once the project is applied, so other PRs can plan it;
-  they still can't apply it until this PR merges (see below). A failed apply always keeps the lock.
-- **An applied change can't be undone by another PR**, whatever `lock`, `unlock_after_apply` or a
-  dashboard unlock did to the lock:
+- **Merge and close** free a project's lock and delete its saved plan and live output; so do
+  `teriac unlock` and an unlock from the dashboard. After an apply, the project stays locked to its
+  PR until it merges or closes. (`unlock_after_apply` is deprecated: other PRs wait for the merge to
+  apply anyway; use `lock: apply` to let them plan.)
+- **An applied change can't be undone by another PR**, whatever `lock` says or a dashboard unlock
+  did to the lock:
   - while a PR has applied a project and isn't merged, no other PR can apply that project or edit
     its state (a failed apply counts: it may have changed things);
   - once that PR merges, a PR whose branch doesn't include it can't apply the project until the
     branch is updated (not needed with `checkout: merge`, whose plan already includes it);
   - a PR closed without merging after an apply gets a note: the next apply from another PR will
     undo its changes.
-- **`checkout: merge`** plans the PR as GitHub would merge it into the current base branch. A PR
-  with conflicts isn't planned until they're resolved.
 - **`lock`.** By default (`plan_and_apply`) plans and applies take the project's lock, so only one PR at a time can plan and
   apply a project. A PR that changes a shared file can then lock many projects while it's reviewed.
   With `lock: apply`, plans take no lock: several PRs can plan the same project, and the lock is
