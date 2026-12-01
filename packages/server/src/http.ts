@@ -135,7 +135,7 @@ const safetySummary = (c: ServerConfig | undefined, now = new Date()) => {
     summary: c.summary ? { schedule: c.summary.schedule, timezone: c.summary.timezone ?? 'UTC', notify: c.summary.notify } : null,
     repos: c.repos.map(r => ({
       id: r.id, reapproveOnChange: r.reapprove_on_change ?? true, keepApprovalOnRebase: r.keep_approval_on_rebase ?? false,
-      staleBase: r.stale_base ?? 'warn', verifyPlan: r.verify_plan ?? true, secretScan: r.secret_scan ?? null,
+      staleBase: r.stale_base ?? 'warn', verifyPlan: r.verify_plan ?? true, secretScan: r.secret_scan ?? null, lock: r.lock ?? 'plan_and_apply',
     })),
     // Where AI help is on: the server's ceiling, then each level of repos.yaml that sets `ai`,
     // each with what it resolves to (teriac.yaml can still narrow it in the repo).

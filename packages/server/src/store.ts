@@ -650,6 +650,38 @@ export class Store {
   }
 
   // Newest successful apply of a project from any PR.
+  // ---- applied but not merged: what's running differs from the base branch until the PR merges ----
+
+  // Set by any apply that ran (a failed one may have changed things too); kept until that PR closes.
+  markApplied(repo: string, project: string, workspace: string, pr: number, user: string): void {
+    this.setSetting(`applied:${repo}|${project}|${workspace}`, { pr, user, at: now() });
+  }
+  appliedUnmerged(repo: string, project: string, workspace: string): { pr: number; user: string; at: string } | null {
+    return this.getSetting(`applied:${repo}|${project}|${workspace}`);
+  }
+  // Clears a closed PR's marks; returns the projects it had applied.
+  clearApplied(repo: string, pr: number): string[] {
+    const prefix = `applied:${repo}|`;
+    const rows = this.db.prepare("SELECT key, value FROM settings WHERE substr(key, 1, ?) = ?").all(prefix.length, prefix) as { key: string; value: string }[];
+    const mine = rows.filter(r => (JSON.parse(r.value) as { pr: number }).pr === pr);
+    for (const r of mine) this.deleteSetting(r.key);
+    return mine.map(r => r.key.slice(prefix.length).split('|')[0]);
+  }
+  // Merged PRs (other than `pr`) that applied this project: the only changes a stale branch could undo.
+  mergedAppliers(repo: string, project: string, pr: number): number[] {
+    return (this.db.prepare("SELECT DISTINCT r.pr AS pr FROM runs r JOIN closed_prs c ON c.repo = r.repo AND c.pr = r.pr AND c.merged = 1 WHERE r.repo = ? AND r.project = ? AND r.kind = 'apply' AND r.status IN ('success', 'failed') AND r.pr != ?").all(repo, project, pr) as { pr: number }[]).map(r => r.pr);
+  }
+  appliedBy(repo: string, pr: number, project: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM runs WHERE repo = ? AND pr = ? AND project = ? AND kind = 'apply' AND status IN ('success', 'failed') LIMIT 1").get(repo, pr, project);
+  }
+
+  // The newest successful apply of a project by another PR that finished after `since`: a plan made
+  // before it is out of date.
+  appliedSince(repo: string, project: string, workspace: string, pr: number, since: string): Run | null {
+    const r = this.db.prepare(`SELECT * FROM runs WHERE repo = ? AND project = ? AND workspace = ? AND kind = 'apply' AND status = 'success' AND pr != ? AND finished_at > ? ORDER BY id DESC LIMIT 1`).get(repo, project, workspace, pr, since);
+    return r ? toRun(r) : null;
+  }
+
   lastApply(repo: string, project: string): Run | null {
     const r = this.db.prepare(`SELECT * FROM runs WHERE repo = ? AND project = ? AND kind = 'apply' AND status = 'success' ORDER BY id DESC LIMIT 1`).get(repo, project);
     return r ? toRun(r) : null;

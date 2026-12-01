@@ -63,6 +63,11 @@ const store = new Store(dbPath);
 const { Ai } = await import('./ai.ts');
 const ai = config.ai ? new Ai(config.ai) : undefined;
 if (config.ai) log.info('AI help on', { provider: config.ai.provider, model: config.ai.model, features: config.ai.features });
+// Deprecated: still honoured, but no longer needed (an applied project can't be applied by another PR
+// until it merges, whatever the lock); lock: apply gives the same freedom to plan, for every PR.
+const unlockAfterApply = config.repos.filter(r => r.unlock_after_apply).map(r => r.id);
+if (unlockAfterApply.length) log.warn('unlock_after_apply is no longer needed: other PRs still wait for the merge to apply. Use lock: apply to let them plan', { repos: unlockAfterApply });
+
 // Cloud roles (`cloud` in repos.yaml): teriac signs a short-lived token per run.
 const usesCloud = !!(config.cloudPolicy || config.repos.some(r => r.cloud || r.projects?.some(p => p.cloud)));
 const { loadIssuer } = await import('./cloud.ts');

@@ -573,7 +573,7 @@ export class App {
           case 'pr_opened': case 'pr_updated':
             this.deps.store.markPrOpen(this.repoKey(event.repo), number);
             return await this.autoplan(adapter, policy, event.repo, number);
-          case 'pr_closed': return await this.closed(event.repo, number, event.merged);
+          case 'pr_closed': return await this.closed(event.repo, number, event.merged, adapter);
           case 'bot_comment_changed': return await this.commentChanged(adapter, event);
           case 'comment': return await this.onComment(adapter, policy, event.repo, number, event.author, event.body, event.commentId);
           case 'api_command': {
@@ -635,6 +635,35 @@ export class App {
       adapter, repo, repoKey: this.repoKey(repo), policy, pr, root, projects, rulesConfig,
       warnings: headConfig.warnings, lookup, moduleAuth,
     };
+  }
+
+  // What would make applying this PR undo another PR's applied changes. Checked for every apply and
+  // state edit, whatever `lock`, `unlock_after_apply` or a dashboard unlock did to the lock:
+  //  - another PR applied this project and isn't merged yet (its code isn't on the base branch);
+  //  - a PR teriac applied for this project has merged into the base branch, and this branch
+  //    doesn't have it (with checkout: merge the plan includes it, so that's fine).
+  private async revertRisks(ctx: PrContext, project: Project): Promise<string[]> {
+    const out: string[] = [];
+    const other = this.deps.store.appliedUnmerged(ctx.repoKey, project.name, project.workspace);
+    if (other && other.pr !== ctx.pr.number) {
+      out.push(`#${other.pr} applied \`${project.name}\` and isn't merged yet, so applying this PR could undo it; merge #${other.pr} first (or close it to give up its change)`);
+    }
+    // Only asks GitHub to compare when some merged PR applied this project (usually none).
+    const merged = ctx.policy.checkout === 'merge' ? [] : this.deps.store.mergedAppliers(ctx.repoKey, project.name, ctx.pr.number);
+    if (merged.length) {
+      const commits = staleFor(project, ctx.projects, await this.baseChanges(ctx)) ?? [];
+      const applied = [...new Set(commits.map(c => c.pr).filter((n): n is number => !!n && merged.includes(n)))];
+      if (applied.length) {
+        out.push(`${applied.map(n => `#${n}`).join(', ')} applied \`${project.name}\` and merged into \`${ctx.pr.baseRef}\` after this branch started; applying this branch would undo ${applied.length === 1 ? 'it' : 'them'}. Update the branch (rebase or merge \`${ctx.pr.baseRef}\`) and plan again`);
+      }
+    }
+    return out;
+  }
+
+  // When a PR takes a project's lock: repos.yaml `lock` (default plan_and_apply); teriac.yaml can only ask for that.
+  private lockMode(ctx: PrContext): 'plan_and_apply' | 'apply' {
+    if (ctx.policy.allow_repo_config !== false && ctx.rulesConfig.lock === 'plan_and_apply') return 'plan_and_apply';
+    return ctx.policy.lock ?? 'plan_and_apply';
   }
 
   private rules(ctx: PrContext, project: Project): EffectiveRules {
@@ -868,7 +897,12 @@ export class App {
     }
     const ctx = await this.context(adapter, policy, repo, number);
     if (ctx.pr.draft && !policy.plan_drafts) return;
-    const targets = affectedProjects(ctx.projects, await adapter.changedFiles(repo, number));
+    // autoplan_ignore (repos.yaml, and the base branch's teriac.yaml): changes to these files alone
+    // don't plan anything; `autoplan: false` on a project rule: that project plans only when asked.
+    const ignore = [...(policy.autoplan_ignore ?? []), ...(policy.allow_repo_config === false ? [] : ctx.rulesConfig.autoplan_ignore ?? [])];
+    const files = (await adapter.changedFiles(repo, number)).filter(f => !ignore.some(g => matchGlob(g, f)));
+    const targets = affectedProjects(ctx.projects, files)
+      .filter(p => policy.projects?.find(r => r.autoplan !== undefined && ruleMatches(r, p))?.autoplan !== false);
     const hadRuns = this.deps.store.latestRuns(ctx.repoKey, number, 'plan').length > 0;
     if (!targets.length && !hadRuns) return;
 
@@ -892,8 +926,15 @@ export class App {
     await this.respond(reply, () => this.plans(ctx, allowedTargets, author, {}, notes, reply));
   }
 
-  private async closed(repo: Repo, number: number, merged = false) {
+  private async closed(repo: Repo, number: number, merged = false, adapter?: VcsAdapter) {
     this.deps.store.markPrClosed(this.repoKey(repo), number, merged);
+    // Applied but closed without merging: what's running now differs from the base branch, and
+    // the next apply of the base branch's code will undo it. Say so where people will look.
+    const applied = this.deps.store.clearApplied(this.repoKey(repo), number);
+    if (applied.length && !merged && adapter) {
+      const list = applied.map(p => `\`${p}\``).join(', ');
+      await this.recording(adapter).comment(repo, number, `⚠️ This PR applied ${list} and was closed without merging. What's running there now differs from the base branch: the next apply of ${applied.length === 1 ? 'that project' : 'those projects'} from another PR will undo this PR's changes. Reopen and merge it to keep them.`).catch(err => log.warn('could not post the closed-after-apply note', { err }));
+    }
     const released = this.deps.store.releasePrLocks(this.repoKey(repo), number);
     this.deps.store.forgetPrComments(this.repoKey(repo), number);
     this.deps.store.deleteSetting(`ai_suggested:${this.repoKey(repo)}#${number}`);
@@ -1030,6 +1071,7 @@ export class App {
       // the project's approvals and PR requirements.
       if (!ctx.pr.open) return reply.say('❌ This PR is closed.');
       const blockers = await applyBlockers(project, this.rules(ctx, project), ctx.pr, await this.approvers(ctx), ctx.lookup);
+      blockers.push(...await this.revertRisks(ctx, project));
       const grant = this.grantFor(ctx, user, project);
       if (!grant?.bypass.includes('freeze')) {
         const paused = this.appliesPaused();
@@ -1106,10 +1148,14 @@ export class App {
     await Promise.all(targets.map(project => this.inTurn(ctx, async () => {
       // A newer commit was pushed while this waited: its own plans are on the way.
       if (this.outdated(ctx)) { notes.set(project.name, '⏭️ skipped: a newer commit was pushed'); return; }
-      const lock = store.acquireLock(ctx.repoKey, project.name, project.workspace, ctx.pr.number, user);
-      if (!lock.ok) {
-        notes.set(project.name, `🔒 locked by #${lock.heldBy.pr} (${lock.heldBy.user}); apply or unlock it there first`);
-        return;
+      // lock: plan_and_apply (default) — planning takes the project's lock too. lock: apply — only
+      // applies do, so a PR touching a shared file doesn't hold every project while it's reviewed.
+      if (this.lockMode(ctx) === 'plan_and_apply') {
+        const lock = store.acquireLock(ctx.repoKey, project.name, project.workspace, ctx.pr.number, user);
+        if (!lock.ok) {
+          notes.set(project.name, `🔒 locked by #${lock.heldBy.pr} (${lock.heldBy.user}); apply or unlock it there first`);
+          return;
+        }
       }
       await this.planProject(ctx, project, user, opts);
     }).then(ran => { if (!ran) notes.set(project.name, '⏹️ cancelled'); })));
@@ -1583,6 +1629,14 @@ export class App {
     const by = (who: string[]) => (who.length ? ` · ${overriders(who, ctx.repo)} can apply with \`--override\`` : '');
     const rules = this.rules(ctx, project);
     const out = [...this.dependencyBlockers(ctx, project, plan)];
+    out.push(...await this.revertRisks(ctx, project));
+    // Another PR applied this project after this plan was made: the plan no longer matches what's
+    // running (Terraform would also refuse a stale state). Plan again.
+    const since = this.deps.store.appliedSince(ctx.repoKey, project.name, project.workspace, ctx.pr.number, plan.startedAt);
+    if (since) out.push(`#${since.pr} applied \`${project.name}\` after this plan was made; run \`teriac plan -p ${project.name}\` again`);
+    // lock: apply — a plan doesn't hold the lock, so another PR may (it applied and isn't merged yet).
+    const held = this.deps.store.getLock(ctx.repoKey, project.name, project.workspace);
+    if (held && held.pr !== ctx.pr.number) out.push(`🔒 locked by #${held.pr} (${held.user}); it must be merged or unlocked first`);
     if (skip.has('approvals')) {
       // An emergency grant can skip approvals, never the PR's other requirements.
       const noApprovals: EffectiveRules = {
@@ -1927,6 +1981,9 @@ export class App {
       // A failed apply: what went wrong and how to fix it, from the AI (when on).
       const ai = r.ok ? null : await this.aiFailure(ctx, project, 'apply', scanned.text);
       store.finishRun(runId, { status: r.ok ? 'success' : 'failed', engine, output: scanned.text, summary: plan.summary, usage: r.usage ?? null, applied: parseApplyResult(r.output), secrets: scanned.found, ai });
+      // Applied but not merged (a failed apply may have changed things too): no other PR may apply
+      // this project until this one merges or closes, whatever happens to the lock.
+      store.markApplied(ctx.repoKey, project.name, project.workspace, ctx.pr.number, user);
       if (ai?.kind === 'fix' && await this.suggestFixes(ctx, project, ai)) store.setRunAi(runId, { ...ai, posted: true });
       this.notifyApply(ctx, project, user, store.getRun(runId)!);
       if (r.ok) {
