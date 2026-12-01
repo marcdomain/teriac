@@ -661,6 +661,13 @@ test('autoplan: files in autoplan_ignore and projects with autoplan: false aren\
   await comment(50, 'bob', 'teriac plan -p envs/dev');
   assert.deepEqual(runs(50), ['envs/dev']);
   await app.handle(gh, { kind: 'pr_closed', repo, pr: pr(50, 'bob'), merged: false });
+  // With other files changed too, only what those files affect is planned.
+  policy.autoplan_ignore = ['envs/prod/**'];
+  gh.prs.set(52, pr(52, 'bob'));
+  gh.files.set(52, ['envs/prod/main.tf', 'envs/dev/main.tf']);
+  await app.handle(gh, { kind: 'pr_opened', repo, pr: pr(52, 'bob') });
+  assert.deepEqual(runs(52), ['envs/dev']);
+  await app.handle(gh, { kind: 'pr_closed', repo, pr: pr(52, 'bob'), merged: false });
   delete policy.autoplan_ignore;
   // A project rule with autoplan: false.
   policy.projects.unshift({ match: 'envs/prod', autoplan: false });
