@@ -650,6 +650,13 @@ export class Store {
   }
 
   // Newest successful apply of a project from any PR.
+  // The newest successful apply of a project by another PR that finished after `since`: a plan made
+  // before it is out of date.
+  appliedSince(repo: string, project: string, workspace: string, pr: number, since: string): Run | null {
+    const r = this.db.prepare(`SELECT * FROM runs WHERE repo = ? AND project = ? AND workspace = ? AND kind = 'apply' AND status = 'success' AND pr != ? AND finished_at > ? ORDER BY id DESC LIMIT 1`).get(repo, project, workspace, pr, since);
+    return r ? toRun(r) : null;
+  }
+
   lastApply(repo: string, project: string): Run | null {
     const r = this.db.prepare(`SELECT * FROM runs WHERE repo = ? AND project = ? AND kind = 'apply' AND status = 'success' ORDER BY id DESC LIMIT 1`).get(repo, project);
     return r ? toRun(r) : null;

@@ -637,6 +637,12 @@ export class App {
     };
   }
 
+  // When a PR takes a project's lock: repos.yaml `lock` (default plan); teriac.yaml can only ask for plan.
+  private lockMode(ctx: PrContext): 'plan' | 'apply' {
+    if (ctx.policy.allow_repo_config !== false && ctx.rulesConfig.lock === 'plan') return 'plan';
+    return ctx.policy.lock ?? 'plan';
+  }
+
   private rules(ctx: PrContext, project: Project): EffectiveRules {
     return rulesFor(project, ctx.policy, ctx.rulesConfig);
   }
@@ -868,7 +874,12 @@ export class App {
     }
     const ctx = await this.context(adapter, policy, repo, number);
     if (ctx.pr.draft && !policy.plan_drafts) return;
-    const targets = affectedProjects(ctx.projects, await adapter.changedFiles(repo, number));
+    // autoplan_ignore (repos.yaml, and the base branch's teriac.yaml): changes to these files alone
+    // don't plan anything; `autoplan: false` on a project rule: that project plans only when asked.
+    const ignore = [...(policy.autoplan_ignore ?? []), ...(policy.allow_repo_config === false ? [] : ctx.rulesConfig.autoplan_ignore ?? [])];
+    const files = (await adapter.changedFiles(repo, number)).filter(f => !ignore.some(g => matchGlob(g, f)));
+    const targets = affectedProjects(ctx.projects, files)
+      .filter(p => policy.projects?.find(r => r.autoplan !== undefined && ruleMatches(r, p))?.autoplan !== false);
     const hadRuns = this.deps.store.latestRuns(ctx.repoKey, number, 'plan').length > 0;
     if (!targets.length && !hadRuns) return;
 
@@ -1106,10 +1117,14 @@ export class App {
     await Promise.all(targets.map(project => this.inTurn(ctx, async () => {
       // A newer commit was pushed while this waited: its own plans are on the way.
       if (this.outdated(ctx)) { notes.set(project.name, '⏭️ skipped: a newer commit was pushed'); return; }
-      const lock = store.acquireLock(ctx.repoKey, project.name, project.workspace, ctx.pr.number, user);
-      if (!lock.ok) {
-        notes.set(project.name, `🔒 locked by #${lock.heldBy.pr} (${lock.heldBy.user}); apply or unlock it there first`);
-        return;
+      // lock: plan (default) — planning takes the project's lock. lock: apply — only applies do,
+      // so a PR touching a shared file doesn't hold every project while it's reviewed.
+      if (this.lockMode(ctx) === 'plan') {
+        const lock = store.acquireLock(ctx.repoKey, project.name, project.workspace, ctx.pr.number, user);
+        if (!lock.ok) {
+          notes.set(project.name, `🔒 locked by #${lock.heldBy.pr} (${lock.heldBy.user}); apply or unlock it there first`);
+          return;
+        }
       }
       await this.planProject(ctx, project, user, opts);
     }).then(ran => { if (!ran) notes.set(project.name, '⏹️ cancelled'); })));
@@ -1583,6 +1598,13 @@ export class App {
     const by = (who: string[]) => (who.length ? ` · ${overriders(who, ctx.repo)} can apply with \`--override\`` : '');
     const rules = this.rules(ctx, project);
     const out = [...this.dependencyBlockers(ctx, project, plan)];
+    // Another PR applied this project after this plan was made: the plan no longer matches what's
+    // running (Terraform would also refuse a stale state). Plan again.
+    const since = this.deps.store.appliedSince(ctx.repoKey, project.name, project.workspace, ctx.pr.number, plan.startedAt);
+    if (since) out.push(`#${since.pr} applied \`${project.name}\` after this plan was made; run \`teriac plan -p ${project.name}\` again`);
+    // lock: apply — a plan doesn't hold the lock, so another PR may (it applied and isn't merged yet).
+    const held = this.deps.store.getLock(ctx.repoKey, project.name, project.workspace);
+    if (held && held.pr !== ctx.pr.number) out.push(`🔒 locked by #${held.pr} (${held.user}); it must be merged or unlocked first`);
     if (skip.has('approvals')) {
       // An emergency grant can skip approvals, never the PR's other requirements.
       const noApprovals: EffectiveRules = {

@@ -717,10 +717,10 @@ aws_iam_role.deploy deploy-bot"></textarea></label>
         </div>
         ${backupCard(b)}
         <div class="card"><div class="card-head"><h2>Approvals and branches, per repo entry</h2></div>
-          ${table(['Repos', 'Re-approve after push', 'Keep on rebase', 'Behind base', 'Reviewed plan only', 'Secret scan'], g.repos.map(x => `<tr>
+          ${table(['Repos', 'Re-approve after push', 'Keep on rebase', 'Behind base', 'Reviewed plan only', 'Secret scan', 'Lock taken at'], g.repos.map(x => `<tr>
             <td class="mono">${esc(x.id)}</td><td>${yes(x.reapproveOnChange)}</td><td>${yes(x.keepApprovalOnRebase)}</td>
             <td>${x.staleBase === 'block' ? '<span class="pill bad">block</span>' : x.staleBase === 'warn' ? '<span class="pill warn">warn</span>' : '<span class="muted">off</span>'}</td>
-            <td>${yes(x.verifyPlan)}</td><td>${esc(x.secretScan || g.secretScan.mode)}</td>
+            <td>${yes(x.verifyPlan)}</td><td>${esc(x.secretScan || g.secretScan.mode)}</td><td>${esc(x.lock || 'plan')}</td>
           </tr>`), 'No repos.')}</div>
         ${aiCardGuard(g.ai, aiSrv)}
         ${cloudCard(g.cloud)}

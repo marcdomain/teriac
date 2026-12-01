@@ -213,6 +213,8 @@ repos:
     checkout: merge              # plan the PR merged into its base branch; default "branch" (the PR's own commit)
     automerge: { method: squash, delete_branch: true }   # or true (merge commit)
     unlock_after_apply: false    # default: an applied project stays locked to its PR until it merges or closes
+    lock: plan                   # default: a plan takes the project's lock; "apply": only applies do
+    autoplan_ignore: ["common/**", "**/*.md"]            # changes to these alone start no automatic plan
     notify_applies: [infra-alerts]                       # every apply here, done or failed
     log_retention_days: 30       # clear this repo's run logs 30 days after a PR's last apply
     remind_unmerged: { after_hours: 24, notify: [infra-alerts], comment: true }
@@ -234,6 +236,15 @@ repos:
   plan and live output. Apply is different: by default the project stays locked to its PR until
   it merges or closes, so another PR can't undo an apply that was never merged. `true` frees each
   project once it's applied. A failed apply always keeps the lock.
+- **`lock`.** By default a plan takes the project's lock, so only one PR at a time can plan and
+  apply a project. A PR that changes a shared file can then lock many projects while it's reviewed.
+  With `lock: apply`, plans take no lock: several PRs can plan the same project, and the lock is
+  taken when one of them applies (and freed when it merges or closes). Pair it with
+  `checkout: merge` (each plan includes the base branch's latest code) or `stale_base: block`, so a
+  PR planned before another one merged can't undo it. A repo's `teriac.yaml` can ask for
+  `lock: plan`, never `lock: apply`.
+- **Out-of-date plans are refused**, whatever `lock` says: if another PR applied the project after
+  a plan was made, applying that plan is refused and teriac asks for a new plan.
 - **`remind_unmerged`**: one reminder, mentioning whoever applied, when a PR is applied but still
   open after `after_hours`. `comment: false` sends it to chat only.
 - **`hooks`** run with `sh` in the project folder, and their output goes to the log and live view.
@@ -280,6 +291,24 @@ projects:
 ```
 
 Paths are relative to the project folder; a leading `/` means the repo root.
+
+**Plan only when asked.** Automatic plans are on by default. To keep a project or a file from
+starting them (a project that's slow or costly to plan, or a shared file that every project
+reads), turn them off; `teriac plan -p <project>` still plans it.
+
+```yaml
+# repos.yaml
+repos:
+  - id: github.com/acme/infra
+    autoplan_ignore: ["common/tags.tf", "docs/**"]   # changes to these alone plan nothing
+    projects:
+      - match: live/prod/**
+        autoplan: false                              # these projects plan only on request
+```
+
+In a repo's `teriac.yaml`, `autoplan_ignore` (top level) adds to the server's list, and
+`autoplan: false` goes on a project. `autoplan: false` on a repo entry turns automatic plans off
+for the whole repo.
 
 ## Terragrunt dependencies
 

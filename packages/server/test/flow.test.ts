@@ -644,3 +644,78 @@ test('AI code review: inline comments with a suggestion, posted once per PR, and
     assert.match(gh.lastReply(), /💬 AI code review: 1 comment on \*\*Files changed\*\*/);
   } finally { delete (gh as any).fileDiffs; delete (gh as any).suggestChanges; }
 });
+
+test('autoplan: files in autoplan_ignore and projects with autoplan: false aren\'t planned automatically', async () => {
+  const policy = (app as any).deps.config.repos[0];
+  const runs = (n: number) => store.latestRuns('github.com/acme/infra', n, 'plan').map(r => r.project).sort();
+  store.releaseLock('github.com/acme/infra', 'envs/dev', 'default');
+  store.releaseLock('github.com/acme/infra', 'envs/prod', 'default');
+  // A shared file that every project watches: ignored, so nothing plans.
+  policy.autoplan_ignore = ['envs/dev/**'];
+  gh.prs.set(50, pr(50, 'bob'));
+  gh.files.set(50, ['envs/dev/main.tf']);
+  await app.handle(gh, { kind: 'pr_opened', repo, pr: pr(50, 'bob') });
+  assert.deepEqual(runs(50), []);
+  assert.equal(store.locksForPr('github.com/acme/infra', 50).length, 0, 'nothing locked either');
+  // Asked for, it still plans.
+  await comment(50, 'bob', 'teriac plan -p envs/dev');
+  assert.deepEqual(runs(50), ['envs/dev']);
+  await app.handle(gh, { kind: 'pr_closed', repo, pr: pr(50, 'bob'), merged: false });
+  delete policy.autoplan_ignore;
+  // A project rule with autoplan: false.
+  policy.projects.unshift({ match: 'envs/prod', autoplan: false });
+  gh.prs.set(51, pr(51, 'bob'));
+  gh.files.set(51, ['envs/dev/main.tf', 'envs/prod/main.tf']);
+  await app.handle(gh, { kind: 'pr_opened', repo, pr: pr(51, 'bob') });
+  assert.deepEqual(runs(51), ['envs/dev']);
+  await app.handle(gh, { kind: 'pr_closed', repo, pr: pr(51, 'bob'), merged: false });
+  policy.projects.shift();
+});
+
+test('lock: apply — two PRs plan the same project; the first apply makes the other plan out of date', async () => {
+  const policy = (app as any).deps.config.repos[0];
+  store.releaseLock('github.com/acme/infra', 'envs/dev', 'default');
+  policy.lock = 'apply';
+  try {
+    for (const n of [60, 61]) {
+      gh.prs.set(n, pr(n, 'bob'));
+      gh.files.set(n, ['envs/dev/main.tf']);
+      gh.reviewsByPr.set(n, [{ user: 'carol', state: 'approved', commitSha: head }]);
+      await app.handle(gh, { kind: 'pr_opened', repo, pr: pr(n, 'bob') });
+      assert.equal(store.latestRuns('github.com/acme/infra', n, 'plan').filter(r => r.status === 'success').length, 1, `#${n} planned`);
+    }
+    assert.equal(store.getLock('github.com/acme/infra', 'envs/dev', 'default'), null, 'planning took no lock');
+    await comment(60, 'erin', 'teriac apply -p envs/dev');
+    assert.equal(store.getLock('github.com/acme/infra', 'envs/dev', 'default')?.pr, 60, 'the apply took it');
+    // #61's plan predates #60's apply: refused, with what to do.
+    await comment(61, 'erin', 'teriac apply -p envs/dev');
+    const reply = gh.comments.filter(c => c.pr === 61).at(-1)!.body;
+    assert.match(reply, /#60 applied `envs\/dev` after this plan was made; run `teriac plan -p envs\/dev` again|locked by #60/);
+    assert.equal(store.latestRuns('github.com/acme/infra', 61, 'apply').length, 0, 'nothing applied for #61');
+    // #60 merges (lock released); #61 plans again and can apply.
+    await app.handle(gh, { kind: 'pr_closed', repo, pr: pr(60, 'bob'), merged: true });
+    await comment(61, 'bob', 'teriac plan -p envs/dev');
+    await comment(61, 'erin', 'teriac apply -p envs/dev');
+    assert.equal(store.latestRuns('github.com/acme/infra', 61, 'apply').at(-1)?.status, 'success');
+    await app.handle(gh, { kind: 'pr_closed', repo, pr: pr(61, 'bob'), merged: true });
+  } finally {
+    delete policy.lock;
+  }
+});
+
+test('stale plans are refused with the default lock too (after an unlock let another PR apply)', async () => {
+  store.releaseLock('github.com/acme/infra', 'envs/dev', 'default');
+  for (const n of [70, 71]) { gh.prs.set(n, pr(n, 'bob')); gh.files.set(n, ['envs/dev/main.tf']); gh.reviewsByPr.set(n, [{ user: 'carol', state: 'approved', commitSha: head }]); }
+  await app.handle(gh, { kind: 'pr_opened', repo, pr: pr(70, 'bob') });
+  // An admin unlocks #70 from the dashboard; #71 plans and applies in between.
+  store.releaseLock('github.com/acme/infra', 'envs/dev', 'default');
+  await app.handle(gh, { kind: 'pr_opened', repo, pr: pr(71, 'bob') });
+  await comment(71, 'erin', 'teriac apply -p envs/dev');
+  assert.equal(store.latestRuns('github.com/acme/infra', 71, 'apply').at(-1)?.status, 'success', gh.comments.filter(c => c.pr === 71).map(c => c.body.slice(0, 400)).join('\n---\n'));
+  await app.handle(gh, { kind: 'pr_closed', repo, pr: pr(71, 'bob'), merged: true });
+  // #70's plan is older than #71's apply.
+  await comment(70, 'erin', 'teriac apply -p envs/dev');
+  assert.match(gh.comments.filter(c => c.pr === 70).at(-1)!.body, /#71 applied `envs\/dev` after this plan was made/);
+  assert.equal(store.latestRuns('github.com/acme/infra', 70, 'apply').length, 0);
+  await app.handle(gh, { kind: 'pr_closed', repo, pr: pr(70, 'bob'), merged: false });
+});

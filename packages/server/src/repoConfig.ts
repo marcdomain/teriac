@@ -38,6 +38,8 @@ export interface RepoConfig {
   keep_approval_on_rebase?: boolean; // a repo can turn this off, never on
   stale_base?: StaleBaseMode;     // a repo can make this stricter
   ai?: AiOverride;                // a repo can turn AI off or drop features, never turn it on
+  autoplan_ignore?: string[];     // changed files matching these don't start an autoplan (adds to repos.yaml)
+  lock?: 'plan';                  // a repo can make plans take the lock, never stop them
   warnings: string[];
 }
 
@@ -101,7 +103,9 @@ const parseConfig = (doc: Record<string, any>): RepoConfig => {
     keep_approval_on_rebase: doc.keep_approval_on_rebase === false ? false : undefined,
     stale_base: validateStaleBase(doc.stale_base, 'stale_base'),
     ai: validateAiOverride(doc.ai, 'ai'),
-    warnings,
+    autoplan_ignore: Array.isArray(doc.autoplan_ignore) ? doc.autoplan_ignore.filter((g: unknown) => typeof g === 'string' && g).map(String) : undefined,
+    lock: doc.lock === 'plan' ? 'plan' : undefined,
+    warnings: doc.lock === 'apply' ? [...warnings, 'lock: apply is ignored here; only the server (repos.yaml) can stop plans from taking the lock'] : warnings,
   };
 };
 
