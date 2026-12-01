@@ -114,6 +114,14 @@ repos: {}
 #            # which only frees teriac's own PR lock and never touches Terraform or the backend.
 #            force_unlock: []                     # single commands can be set too; [] = nobody
 #          approvals: [{ from: team:platform-admins, count: 2 }]
+#          autoplan: false                        # these projects plan only on `teriac plan -p` (default true)
+#          cloud:                                 # short-lived cloud credentials per run (needs an https publicUrl)
+#            aws: { plan_role: "arn:aws:iam::111111111111:role/teriac-plan", apply_role: "arn:aws:iam::111111111111:role/teriac-apply" }
+#      # Automatic plans and locks
+#      autoplan: true                     # default true: plan the projects a PR changes on every push
+#      autoplan_ignore: ["common/**", "**/*.md"]   # changes to these files alone start no automatic plan
+#      lock: plan                         # default plan: a plan takes the project's lock; apply: only applies do
+#                                         # (with lock: apply, set checkout: merge or stale_base: block)
 #      # Approvals and out-of-date branches
 #      reapprove_on_change: true          # default true: a code change needs a fresh approval
 #      keep_approval_on_rebase: true      # default false: a rebase that doesn't change the PR's code keeps approvals
