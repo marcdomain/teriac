@@ -64,7 +64,7 @@ export interface RepoPolicy {
   hooks?: Partial<Record<'pre_plan' | 'post_plan' | 'pre_apply' | 'post_apply', { name: string; run: string }[]>>; // server-only commands around plans and applies
   autoplan?: boolean;                         // default true
   autoplan_ignore?: string[];                 // changed files matching these globs don't start an autoplan
-  lock?: 'plan' | 'apply';                    // when a PR takes a project's lock (default plan)
+  lock?: 'plan_and_apply' | 'apply';          // when a PR takes a project's lock (default plan_and_apply)
   plan_drafts?: boolean;                      // default false
   allow_repo_schedules?: boolean;             // drift schedules from teriac.yaml (default true)
   require_apply_project?: boolean;            // refuse a bare `teriac apply`; one project at a time
@@ -420,7 +420,7 @@ export const parseReposYaml = (text: string): RepoPolicy[] => {
       validateBool(am.delete_branch, `${at}.automerge.delete_branch`);
     }
     validateStaleBase(repo.stale_base, `${at}.stale_base`);
-    if (repo.lock !== undefined && !['plan', 'apply'].includes(repo.lock)) throw new Error(`${at}.lock must be plan (a plan takes the project's lock) or apply (only applies do)`);
+    if (repo.lock !== undefined && !['plan_and_apply', 'apply'].includes(repo.lock)) throw new Error(`${at}.lock must be plan_and_apply (plans and applies take the project's lock; the default) or apply (only applies do)`);
     if (repo.autoplan_ignore !== undefined && (!Array.isArray(repo.autoplan_ignore) || repo.autoplan_ignore.some((g: unknown) => typeof g !== 'string' || !g))) throw new Error(`${at}.autoplan_ignore must be a list of file globs`);
     if (repo.secret_scan !== undefined) {
       // `secret_scan: fail`, or `{ mode, patterns }`: the repo's patterns add to the server's.

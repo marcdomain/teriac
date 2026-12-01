@@ -97,7 +97,7 @@ repos: {}
 #      # Plans and locks
 #      autoplan: true                     # plan changed projects on every push
 #      autoplan_ignore: ["common/**"]     # changes to these alone start no plan
-#      lock: plan                         # plan: a plan takes the lock; apply: only applies do
+#      lock: plan_and_apply               # plans and applies take the lock; apply: only applies do
 #      plan_drafts: false                 # plan draft PRs too
 #      allow_targets: true                # teriac plan -t <address>
 #      allow_extra_args: false            # teriac plan -- -var=... (safe flags only)

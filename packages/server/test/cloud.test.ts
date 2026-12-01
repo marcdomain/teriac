@@ -233,12 +233,12 @@ test('settings: lock, autoplan_ignore and autoplan on project rules', async () =
   assert.equal(p.repos[0].lock, 'apply');
   assert.deepEqual(p.repos[0].autoplan_ignore, ['common/**', '*.md']);
   assert.equal(p.repos[0].projects![0].autoplan, false);
-  assert.throws(() => parseServerPolicy('repos:\n  - id: github.com/a/b\n    lock: never\n'), /lock must be plan .* or apply/);
+  assert.throws(() => parseServerPolicy('repos:\n  - id: github.com/a/b\n    lock: plan\n'), /lock must be plan_and_apply .* or apply/);
   assert.throws(() => parseServerPolicy('repos:\n  - id: github.com/a/b\n    autoplan_ignore: common/**\n'), /autoplan_ignore must be a list of file globs/);
-  // teriac.yaml: may ask for lock: plan, never lock: apply; may add ignores.
+  // teriac.yaml: may ask for lock: plan_and_apply, never lock: apply; may add ignores.
   const rc = await loadRepoConfigFrom(async f => (f === 'teriac.yaml' ? 'lock: apply\nautoplan_ignore: ["docs/**"]\n' : null));
   assert.equal(rc.lock, undefined);
   assert.ok(rc.warnings.some(w => /lock: apply is ignored here/.test(w)));
   assert.deepEqual(rc.autoplan_ignore, ['docs/**']);
-  assert.equal((await loadRepoConfigFrom(async f => (f === 'teriac.yaml' ? 'lock: plan\n' : null))).lock, 'plan');
+  assert.equal((await loadRepoConfigFrom(async f => (f === 'teriac.yaml' ? 'lock: plan_and_apply\n' : null))).lock, 'plan_and_apply');
 });

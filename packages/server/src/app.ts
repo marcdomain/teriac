@@ -637,10 +637,10 @@ export class App {
     };
   }
 
-  // When a PR takes a project's lock: repos.yaml `lock` (default plan); teriac.yaml can only ask for plan.
-  private lockMode(ctx: PrContext): 'plan' | 'apply' {
-    if (ctx.policy.allow_repo_config !== false && ctx.rulesConfig.lock === 'plan') return 'plan';
-    return ctx.policy.lock ?? 'plan';
+  // When a PR takes a project's lock: repos.yaml `lock` (default plan_and_apply); teriac.yaml can only ask for that.
+  private lockMode(ctx: PrContext): 'plan_and_apply' | 'apply' {
+    if (ctx.policy.allow_repo_config !== false && ctx.rulesConfig.lock === 'plan_and_apply') return 'plan_and_apply';
+    return ctx.policy.lock ?? 'plan_and_apply';
   }
 
   private rules(ctx: PrContext, project: Project): EffectiveRules {
@@ -1117,9 +1117,9 @@ export class App {
     await Promise.all(targets.map(project => this.inTurn(ctx, async () => {
       // A newer commit was pushed while this waited: its own plans are on the way.
       if (this.outdated(ctx)) { notes.set(project.name, '⏭️ skipped: a newer commit was pushed'); return; }
-      // lock: plan (default) — planning takes the project's lock. lock: apply — only applies do,
-      // so a PR touching a shared file doesn't hold every project while it's reviewed.
-      if (this.lockMode(ctx) === 'plan') {
+      // lock: plan_and_apply (default) — planning takes the project's lock too. lock: apply — only
+      // applies do, so a PR touching a shared file doesn't hold every project while it's reviewed.
+      if (this.lockMode(ctx) === 'plan_and_apply') {
         const lock = store.acquireLock(ctx.repoKey, project.name, project.workspace, ctx.pr.number, user);
         if (!lock.ok) {
           notes.set(project.name, `🔒 locked by #${lock.heldBy.pr} (${lock.heldBy.user}); apply or unlock it there first`);
