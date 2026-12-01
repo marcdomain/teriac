@@ -124,6 +124,12 @@ spec:
             - name: TERIAC_LOG_RETENTION_DAYS
               value: {{ . | quote }}
             {{- end }}
+            - name: TERIAC_REDELIVER_MISSED
+              value: {{ ne .Values.config.redeliverMissed false | quote }}
+            {{- with .Values.config.redeliverWindowMinutes }}
+            - name: TERIAC_REDELIVER_WINDOW_MINUTES
+              value: {{ . | quote }}
+            {{- end }}
             {{- with .Values.ai.provider }}
             - name: TERIAC_AI_PROVIDER
               value: {{ . | quote }}
@@ -136,6 +142,14 @@ spec:
             {{- with $.Values.ai.features }}
             - name: TERIAC_AI_FEATURES
               value: {{ join "," . | quote }}
+            {{- end }}
+            {{- with $.Values.ai.timeoutSeconds }}
+            - name: TERIAC_AI_TIMEOUT_SECONDS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if and (eq . "bedrock") $.Values.ai.bedrock.api }}
+            - name: TERIAC_AI_BEDROCK_API
+              value: {{ $.Values.ai.bedrock.api | quote }}
             {{- end }}
             {{- if and (eq . "anthropic") $.Values.ai.existingSecret }}
             - name: ANTHROPIC_API_KEY
