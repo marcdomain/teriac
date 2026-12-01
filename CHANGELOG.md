@@ -2,6 +2,12 @@
 
 Each version ships the CLI on npm (`@marcdomain/teriac`) and teriac server's image (`ghcr.io/marcdomain/teriac-server`) and Helm chart (`oci://ghcr.io/marcdomain/charts/teriac-server`).
 
+## 0.4.1 (2026-12-01)
+
+- **`autoplan_ignore`** and **`autoplan: false` on project rules:** changes to shared files, or chosen projects, no longer start automatic plans that lock every project. `teriac plan -p` still plans them.
+- **`lock: apply`:** plans no longer take the project's lock; only applies do. Several PRs can plan the same project while they're reviewed.
+- An out-of-date plan is refused: if another PR applied the project after the plan was made, teriac asks for a new plan.
+
 ## 0.4.0 (2026-11-30)
 
 - **Cloud roles per project:** each plan and apply gets short-lived credentials for the role you set in repos.yaml. Plans can use a read-only role and applies a write role, or one role for both, on AWS, Google Cloud or Azure. The server no longer needs long-lived cloud keys.
