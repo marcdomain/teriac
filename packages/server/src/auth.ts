@@ -151,7 +151,7 @@ export class RateLimiter {
     // Forget old keys, so made-up names and addresses can't fill the memory.
     if (t - this.swept > this.windowMs || this.hits.size > 10_000) {
       this.swept = t;
-      for (const [k, v] of this.hits) if (t - v.at(-1)! >= this.windowMs) this.hits.delete(k);
+      for (const [k, v] of this.hits) if (t - (v.at(-1) ?? 0) >= this.windowMs) this.hits.delete(k);
       for (const k of this.hits.keys()) { if (this.hits.size <= 10_000) break; this.hits.delete(k); }
     }
     const list = (this.hits.get(key) ?? []).filter(x => t - x < this.windowMs);
@@ -160,6 +160,8 @@ export class RateLimiter {
     return list.length <= this.max;
   }
   reset(key: string) { this.hits.delete(key); }
+  // Takes back one attempt: it turned out fine.
+  refund(key: string) { this.hits.get(key)?.pop(); }
 }
 
 // ---- OIDC (authorization code + PKCE) -------------------------------------------------

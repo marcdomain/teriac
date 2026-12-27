@@ -6,7 +6,7 @@ import { connect } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { Metrics, Gauges, METRICS } from '../src/metrics.ts';
 import { createHttpServer, routeOf } from '../src/http.ts';
-import { RateLimiter, clientIp, parseCookies } from '../src/auth.ts';
+import { RateLimiter, clientIp, hashPassword, parseCookies } from '../src/auth.ts';
 import { exec } from '../src/runner.ts';
 import { Store } from '../src/store.ts';
 
@@ -122,6 +122,17 @@ test('sign-in limit: the address the proxies saw, not one the caller made up', (
   assert.equal(clientIp('6.6.6.6, 1.2.3.4, 172.16.0.9', '10.0.0.1', 2), '1.2.3.4');
   assert.equal(clientIp('6.6.6.6', '1.2.3.4', 0), '1.2.3.4');
   assert.equal(clientIp(undefined, '1.2.3.4'), '1.2.3.4');
+});
+
+test('sign-in limit: people sharing an address are not blocked by signing in, only by failures', async () => {
+  const users = [{ username: 'ada', password_hash: hashPassword('right-password') }];
+  const { srv, store, url } = await serve({ auth: { ...auth, users }, loginLimiter: new RateLimiter(3, 60_000) });
+  const login = async (username: string, password: string) => (await fetch(`${url}/auth/login`, { method: 'POST', headers: { 'X-Requested-With': 'teriac' }, body: JSON.stringify({ username, password }) })).status;
+  try {
+    for (let i = 0; i < 6; i++) assert.equal(await login('ada', 'right-password'), 200);
+    assert.deepEqual([await login('x1', 'no'), await login('x2', 'no'), await login('x3', 'no'), await login('x4', 'no')], [401, 401, 401, 429]);
+    assert.equal(await login('ada', 'right-password'), 429, 'the address is blocked now');
+  } finally { srv.close(); store.close(); }
 });
 
 test('made-up paths share one route', () => {

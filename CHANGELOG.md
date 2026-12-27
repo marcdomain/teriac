@@ -7,7 +7,7 @@ Each version ships the CLI on npm (`@marcdomain/teriac`) and teriac server's ima
 - **Security, upgrade the server:**
   - The image uses Node 26.15.1, which fixes CVE-2026-143945 (critical: memory corruption in `JSON.parse`). Running from source needs Node 26.15.1 or newer.
   - A malformed request path could stop the server without signing in. It now gets a 400.
-  - The sign-in limit per address can no longer be dodged with a made-up `X-Forwarded-For`, and its memory use is capped. Behind two proxies (a CDN and an ingress), set `TERIAC_TRUSTED_PROXIES=2` (chart: `config.trustedProxies`).
+  - The sign-in limit per address can no longer be dodged with a made-up `X-Forwarded-For`, its memory use is capped, and only failed attempts count towards it. Behind two proxies (a CDN and an ingress), set `TERIAC_TRUSTED_PROXIES=2` (chart: `config.trustedProxies`).
 - **Grafana dashboard and alert rules**, ready to use or build on: [73 panels](https://github.com/marcdomain/teriac/blob/main/charts/teriac-server/dashboards/teriac.json) and [27 alerts](https://github.com/marcdomain/teriac/blob/main/charts/teriac-server/alerts/teriac.yaml) for Prometheus or Mimir. Chart: `grafanaDashboard.enabled`, `prometheusRule.enabled`.
 - **Many more Prometheus metrics** for Grafana dashboards and alerts: run, queue and delivery time histograms, resource changes, risk, policy, drift, locks, GitHub rate limits, AI tokens, HTTP, disk and more. [Full list](https://github.com/marcdomain/teriac/blob/main/packages/server/README.md#prometheus-metrics)
   - `TERIAC_METRICS_PROJECTS` (chart: `metrics.projects`) adds series per project; `TERIAC_METRICS_TOKEN` (chart: `metrics.existingSecret`) protects `/metrics`. Both are off by default.

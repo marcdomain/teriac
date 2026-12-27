@@ -329,6 +329,7 @@ export const createHttpServer = (deps: HttpDeps): Server => {
         return send(res, 401, { error: 'Wrong username or password.' });
       }
       loginLimiter.reset(`user:${username}`);
+      loginLimiter.refund(`ip:${ip}`); // only failed attempts count: people can share an address
       const { session, setCookie } = newSession(auth, { sub: user.username, name: user.name ?? user.username, role: user.role ?? 'viewer', via: 'password' });
       res.setHeader('Set-Cookie', setCookie);
       metrics.inc('teriac_logins_total', { via: 'password', result: 'ok' });
