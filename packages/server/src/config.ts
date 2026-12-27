@@ -195,6 +195,7 @@ export interface ServerConfig {
   cloudPolicy?: CloudConfig;              // `cloud` at the top of repos.yaml
   trustedProxies?: number;                // TERIAC_TRUSTED_PROXIES (default 1): proxies in front, for the sign-in limit per address
   metricsToken?: string;                  // TERIAC_METRICS_TOKEN: /metrics then needs it as a bearer token
+  metricsUsers?: boolean;                 // TERIAC_METRICS_USERS: those series also say who (default off; turns them on)
   metricsProjects?: boolean;              // TERIAC_METRICS_PROJECTS: series per repo and project (default off)
   seasonalLogo?: boolean;                 // TERIAC_SEASONAL_LOGO (default on): the Christmas hat in season
 }
@@ -572,7 +573,8 @@ export const loadConfig = (env: NodeJS.ProcessEnv = process.env): ServerConfig =
     cloudPolicy: policy.cloudPolicy,
     trustedProxies: parseProxies(env.TERIAC_TRUSTED_PROXIES),
     metricsToken: readSecret(env, 'TERIAC_METRICS_TOKEN')?.trim() || undefined,
-    metricsProjects: parseBool(env.TERIAC_METRICS_PROJECTS, 'TERIAC_METRICS_PROJECTS') ?? false,
+    metricsUsers: parseBool(env.TERIAC_METRICS_USERS, 'TERIAC_METRICS_USERS') ?? false,
+    metricsProjects: [parseBool(env.TERIAC_METRICS_PROJECTS, 'TERIAC_METRICS_PROJECTS'), parseBool(env.TERIAC_METRICS_USERS, 'TERIAC_METRICS_USERS')].includes(true),
     seasonalLogo: parseBool(env.TERIAC_SEASONAL_LOGO, 'TERIAC_SEASONAL_LOGO') ?? true,
   };
 };

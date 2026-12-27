@@ -126,6 +126,7 @@ copied one into an attribute Terraform doesn't mark.
 | `TERIAC_LOG_RETENTION_DAYS` | | Clear run logs this many days after a PR's last apply. Summaries, metrics and PR comments stay. Per repo: `log_retention_days` |
 | `TERIAC_TRUSTED_PROXIES` | `1` | Proxies in front of teriac, so the sign-in limit counts the real address: `1` for an ingress, `2` for a CDN and an ingress, `0` for none |
 | `TERIAC_METRICS_PROJECTS` | `false` | Series per repo and project on `/metrics` |
+| `TERIAC_METRICS_USERS` | `false` | Those series also say who ran it (turns them on) |
 | `TERIAC_METRICS_TOKEN` or `_FILE` | | `/metrics` then needs this bearer token |
 | `TERIAC_GITHUB_CLIENT_ID` | | The App's client ID: names the App when teriac signs in to GitHub, and enables "Sign in with GitHub" with the secret below |
 | `TERIAC_GITHUB_CLIENT_SECRET` | | Turns on "Sign in with GitHub" for the dashboard; see [Dashboard](#dashboard) |
@@ -1026,32 +1027,39 @@ permissions and the PR's approvals, locks and freezes apply, as for a comment. T
 
 `/metrics` works with Prometheus, Grafana Mimir, or anything that reads the Prometheus text format.
 Counters and histograms start again at zero when teriac restarts, which `rate()` and `increase()`
-handle; gauges are read at each scrape.
+handle; gauges are read at each scrape. A new counter series shows 0 for its first minute, so
+that `increase()` counts its first event.
 
-`/metrics` is open, and by default names no repo, project or person. Two settings change that:
+`/metrics` is open, and by default names no repo, project or person. Three settings change that:
 
 - `TERIAC_METRICS_PROJECTS=true` (chart: `metrics.projects`) adds the `teriac_project_*` series, a few
   per project and workspace.
+- `TERIAC_METRICS_USERS=true` (chart: `metrics.users`) also puts who ran it on them. More people mean
+  more series: one per person, project and result that occurs.
 - `TERIAC_METRICS_TOKEN` or `TERIAC_METRICS_TOKEN_FILE` (chart: `metrics.existingSecret`) makes scrapes
   send `Authorization: Bearer <token>`. Set it when project series are on and teriac is reachable
   from outside.
 
-### Grafana dashboard and alerts
+### Grafana dashboards and alerts
 
-- [`dashboards/teriac.json`](../../charts/teriac-server/dashboards/teriac.json): 73 panels in 9 rows, to use
-  as it is or copy and change. Import it in Grafana (Dashboards → New → Import) and pick your
-  Prometheus or Mimir data source. Chart: `grafanaDashboard.enabled`, for Grafana's dashboard sidecar.
-- [`alerts/teriac.yaml`](../../charts/teriac-server/alerts/teriac.yaml): 27 alert rules, for Prometheus's
-  `rule_files` or `mimirtool rules load`. Chart: `prometheusRule.enabled`, for the Prometheus
-  Operator; `prometheusRule.disabled` leaves some out.
+Everything is in [`charts/teriac-server/monitoring/`](../../charts/teriac-server/monitoring), to use as it is or copy and change:
 
-Previews, drawn from the dashboard file with sample data (not Grafana screenshots):
+- [`teriac-server.json`](../../charts/teriac-server/monitoring/teriac-server.json): health, runs, delivery, guardrails, drift, GitHub, AI
+  and the server itself.
+- [`teriac-projects.json`](../../charts/teriac-server/monitoring/teriac-projects.json): runs, people and resources, with filters for repo,
+  project, workspace, person, plan or apply, result, engine version, resource type and kind of change.
+  Needs `TERIAC_METRICS_PROJECTS=true`, and `TERIAC_METRICS_USERS=true` for people.
+- [`alerts.yaml`](../../charts/teriac-server/monitoring/alerts.yaml): 27 alert rules, for Prometheus's `rule_files` or `mimirtool rules load`.
 
-![Overview](../../charts/teriac-server/dashboards/preview-1-overview.png)
-![Runs](../../charts/teriac-server/dashboards/preview-2-runs.png)
+Import the dashboards in Grafana (Dashboards → New → Import) and pick your Prometheus or Mimir data
+source. With Helm, `grafanaDashboard.enabled` installs both through Grafana's sidecar, and
+`prometheusRule.enabled` the alerts through the Prometheus Operator. **More filters** on either
+dashboard takes any label.
 
-More in [`dashboards/`](../../charts/teriac-server/dashboards): delivery, guardrails, drift, GitHub, AI help, server
-and projects.
+Drawn from the dashboard files with sample data (not Grafana screenshots):
+
+![Runs](../../charts/teriac-server/monitoring/teriac-server-3-runs.png)
+![Projects and people](../../charts/teriac-server/monitoring/teriac-projects-2-runs.png)
 
 ### Queries and settings
 
@@ -1141,8 +1149,11 @@ A cancelled plan counts as `failed`. Runs cut short by a restart are only in
 | `teriac_backup_last_success_timestamp_seconds` | gauge |  | When a backup last worked; 0: never. |
 | `teriac_backup_last_size_bytes` | gauge |  | Size of the last good backup. |
 | `teriac_backup_last_duration_seconds` | gauge |  | Time the last backup took. |
-| `teriac_project_runs_total` | counter | `repo`, `project`, `workspace`, `kind`, `status` | Runs per project. |
-| `teriac_project_run_seconds_total` | counter | `repo`, `project`, `workspace`, `kind` | Time spent on runs per project. |
+| `teriac_project_runs_total` | counter | `repo`, `project`, `workspace`, `user`, `kind`, `status`, `engine` | Runs per project. |
+| `teriac_project_run_seconds_total` | counter | `repo`, `project`, `workspace`, `user`, `kind`, `status`, `engine` | Time spent on runs per project. |
+| `teriac_project_resources_total` | counter | `repo`, `project`, `workspace`, `user`, `kind`, `resource_type`, `action` | Resource changes by resource type. kind plan: proposed by successful plans; apply: done by successful applies. |
+| `teriac_project_plan_risk_total` | counter | `repo`, `project`, `workspace`, `user`, `level` | Successful plans per project by risk level. |
+| `teriac_project_policy_findings_total` | counter | `repo`, `project`, `workspace`, `user`, `rule`, `severity` | Policy findings per project by rule. |
 | `teriac_project_last_run_timestamp_seconds` | gauge | `repo`, `project`, `workspace`, `kind` | When a project's last run of this kind started. |
 | `teriac_project_last_run_ok` | gauge | `repo`, `project`, `workspace`, `kind` | 1 when a project's last finished run of this kind worked. |
 | `teriac_project_locked` | gauge | `repo`, `project`, `workspace` | 1 while a PR holds the project; no series otherwise. |

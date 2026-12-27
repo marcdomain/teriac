@@ -13,6 +13,8 @@ metadata:
     {{- toYaml . | nindent 4 }}
   {{- end }}
 data:
-  teriac.json: |-
-    {{- .Files.Get "dashboards/teriac.json" | nindent 4 }}
+  {{- range $path, $_ := .Files.Glob "monitoring/*.json" }}
+  {{ base $path }}: |-
+    {{- $.Files.Get $path | nindent 4 }}
+  {{- end }}
 {{- end }}

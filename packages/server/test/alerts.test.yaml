@@ -1,5 +1,5 @@
 # Unit tests for the alert rules: promtool test rules packages/server/test/alerts.test.yaml
-rule_files: [../../../charts/teriac-server/alerts/teriac.yaml]
+rule_files: [../../../charts/teriac-server/monitoring/alerts.yaml]
 evaluation_interval: 1m
 tests:
   - name: healthy server, nothing fires (backups on but never run, GitHub window already reset)

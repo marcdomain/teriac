@@ -291,7 +291,8 @@ verticalPodAutoscaler:          # needs VPA in the cluster
     memory: 8Gi
 
 metrics:                        # /metrics for Prometheus, Mimir, Grafana
-  projects: false               # true: series per repo and project (names appear on /metrics)
+  projects: false               # true: series per repo and project (names appear on /metrics), for the projects dashboard
+  users: false                  # true: those series also say who ran it, for the Person filter
   existingSecret: ""            # Secret with key `metrics-token`: scrapes then need it as a bearer token
 
 serviceMonitor:                 # Prometheus Operator scraping of /metrics
@@ -299,12 +300,12 @@ serviceMonitor:                 # Prometheus Operator scraping of /metrics
   interval: 30s
   labels: {}
 
-grafanaDashboard:               # a ConfigMap Grafana's dashboard sidecar picks up (dashboards/teriac.json)
+grafanaDashboard:               # both dashboards (monitoring/*.json), in a ConfigMap for Grafana's sidecar
   enabled: false
   labels: { grafana_dashboard: "1" }   # what your sidecar looks for
   annotations: {}               # e.g. { grafana_folder: Platform }
 
-prometheusRule:                 # Prometheus Operator alert rules (alerts/teriac.yaml)
+prometheusRule:                 # Prometheus Operator alert rules (monitoring/alerts.yaml)
   enabled: false
   labels: {}                    # what your Prometheus selects, e.g. { release: kube-prometheus-stack }
   disabled: []                  # alerts to leave out, by name, e.g. [TeriacDriftFound]

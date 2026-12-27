@@ -251,6 +251,8 @@ spec:
               value: {{ .Values.config.trustedProxies | quote }}
             - name: TERIAC_METRICS_PROJECTS
               value: {{ .Values.metrics.projects | quote }}
+            - name: TERIAC_METRICS_USERS
+              value: {{ .Values.metrics.users | quote }}
             {{- with .Values.metrics.existingSecret }}
             - name: TERIAC_METRICS_TOKEN
               valueFrom:

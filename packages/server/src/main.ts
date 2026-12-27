@@ -28,8 +28,9 @@ addSecret(config.github?.privateKey);
 addSecret(config.metricsToken);
 const { metrics } = await import('./metrics.ts');
 metrics.perProject = config.metricsProjects === true;
+metrics.perUser = config.metricsUsers === true;
 for (const { type } of Object.values(config.channels)) for (const result of ['sent', 'failed']) metrics.inc('teriac_notifications_total', { type, result }, 0);
-if (config.metricsProjects && !config.metricsToken) log.warn('/metrics shows repo and project names to anyone who can reach it: set TERIAC_METRICS_TOKEN, or keep /metrics off your ingress');
+if (config.metricsProjects && !config.metricsToken) log.warn(`/metrics shows repo${config.metricsUsers ? ', project and user' : ' and project'} names to anyone who can reach it: set TERIAC_METRICS_TOKEN, or keep /metrics off your ingress`);
 
 const { Store } = await import('./store.ts');
 const { App } = await import('./app.ts');

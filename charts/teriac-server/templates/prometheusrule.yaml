@@ -11,7 +11,7 @@ metadata:
     {{- end }}
 spec:
   groups:
-    {{- range (.Files.Get "alerts/teriac.yaml" | fromYaml).groups }}
+    {{- range (.Files.Get "monitoring/alerts.yaml" | fromYaml).groups }}
     {{- $rules := list }}
     {{- range .rules }}
     {{- if not (has .alert $v.disabled) }}

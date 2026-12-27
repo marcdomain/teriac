@@ -1,4 +1,4 @@
 docs/
 *.tgz
 .DS_Store
-dashboards/*.png
+monitoring/*.png

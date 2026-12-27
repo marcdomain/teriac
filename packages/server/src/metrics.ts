@@ -2,7 +2,8 @@
 // here as things happen; gauges are read at scrape time (collect.ts).
 //
 // /metrics can be reachable from outside, so nothing here names a repo, project or person,
-// except the teriac_project_* series, which are off unless TERIAC_METRICS_PROJECTS=true.
+// except the teriac_project_* series, which are off unless TERIAC_METRICS_PROJECTS=true. They say
+// who ran something only with TERIAC_METRICS_USERS=true.
 import type { Run } from './store.ts';
 
 type Labels = Record<string, string | number>;
@@ -90,6 +91,9 @@ export const METRICS: Record<string, Def> = {
   // Per project (only with TERIAC_METRICS_PROJECTS=true)
   teriac_project_runs_total: { type: 'counter', help: 'Runs per project.' },
   teriac_project_run_seconds_total: { type: 'counter', help: 'Time spent on runs per project.' },
+  teriac_project_resources_total: { type: 'counter', help: 'Resource changes by resource type. kind plan: proposed by successful plans; apply: done by successful applies.' },
+  teriac_project_plan_risk_total: { type: 'counter', help: 'Successful plans per project by risk level.' },
+  teriac_project_policy_findings_total: { type: 'counter', help: 'Policy findings per project by rule.' },
   teriac_project_last_run_timestamp_seconds: { type: 'gauge', help: "When a project's last run of this kind started." },
   teriac_project_last_run_ok: { type: 'gauge', help: "1 when a project's last finished run of this kind worked." },
   teriac_project_locked: { type: 'gauge', help: '1 while a PR holds the project; no series otherwise.' },
@@ -100,6 +104,13 @@ export const METRICS: Record<string, Def> = {
 const esc = (v: string | number) => String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
 const labelText = (labels: Labels) => Object.entries(labels).map(([k, v]) => `${k}="${esc(v)}"`).join(',');
 const sample = (name: string, labels: string, value: number) => `${name}${labels ? `{${labels}}` : ''} ${value}`;
+
+// "module.db[\"a.b\"].aws_db_instance.main[0]" → "aws_db_instance".
+export const resourceType = (address: string): string => {
+  const parts = address.replace(/\["(?:[^"\\]|\\.)*"\]|\[\d+\]/g, '').split('.');
+  while (parts[0] === 'module' && parts.length > 2) parts.splice(0, 2);
+  return parts[0];
+};
 
 // One scrape's gauges, filled by collect.ts.
 export class Gauges {
@@ -114,11 +125,24 @@ export class Gauges {
 
 export class Metrics {
   perProject = false;                       // TERIAC_METRICS_PROJECTS
+  perUser = false;                          // TERIAC_METRICS_USERS: a user label on those series
   private counters = new Map<string, Map<string, number>>();
   private histograms = new Map<string, Map<string, Histogram>>();
   private live = new Gauges();              // gauges set as things happen (GitHub's rate limits)
 
-  constructor() {
+  // rate() and increase() only count from a series' first sample, so one that first appears at 1
+  // loses that event, and with labels like project or person most events are a first. So a new
+  // counter or histogram series shows 0 for `holdMs` after its first scrape, then its real value.
+  private holdMs: number;
+  private firstShown = new Map<string, number>();
+  private held(series: string, now: number): boolean {
+    let first = this.firstShown.get(series);
+    if (first === undefined) this.firstShown.set(series, first = now);
+    return now - first < this.holdMs;
+  }
+
+  constructor(holdMs = 0) {
+    this.holdMs = holdMs;
     // Known series start at 0, so rate() and increase() see the first event.
     for (const kind of ['plan', 'apply']) for (const status of ['success', 'failed']) this.inc('teriac_runs_total', { kind, status }, 0);
     for (const result of ['clean', 'drift', 'error']) this.inc('teriac_drift_checks_total', { result }, 0);
@@ -181,25 +205,35 @@ export class Metrics {
       for (const [action, n] of Object.entries(run.applied)) this.inc('teriac_applied_resources_total', { action }, n || 0);
     }
     if (this.perProject) {
-      const p = { repo: run.repo, project: run.project, workspace: run.workspace, kind };
-      this.inc('teriac_project_runs_total', { ...p, status });
-      this.inc('teriac_project_run_seconds_total', p, seconds);
+      const p = { repo: run.repo, project: run.project, workspace: run.workspace, ...(this.perUser ? { user: run.user } : {}) };
+      const all = { ...p, kind, status, engine: run.engine };
+      this.inc('teriac_project_runs_total', all);
+      this.inc('teriac_project_run_seconds_total', all, seconds);
+      if (status !== 'success') return;
+      const { changes = [] } = run.summary ? JSON.parse(run.summary) as { changes?: { address: string; action: string }[] } : {};
+      for (const c of changes) this.inc('teriac_project_resources_total', { ...p, kind, resource_type: resourceType(c.address), action: c.action });
+      if (kind !== 'plan') return;
+      if (run.risk) this.inc('teriac_project_plan_risk_total', { ...p, level: run.risk.level });
+      const { findings = [] } = run.policy ? JSON.parse(run.policy) as { findings?: { rule: string; severity: string }[] } : {};
+      for (const f of findings) this.inc('teriac_project_policy_findings_total', { ...p, rule: f.rule, severity: f.severity });
     }
   }
 
   // Each metric's lines stay together under its HELP and TYPE, as the format requires.
   // Metrics with no series yet are left out.
-  render(gauges: Gauges = new Gauges()): string {
+  render(gauges: Gauges = new Gauges(), now = Date.now()): string {
     const lines: string[] = [];
     for (const [name, def] of Object.entries(METRICS)) {
       const out: string[] = [];
       for (const [labels, h] of this.histograms.get(name) ?? []) {
         let total = 0;
+        const shown = this.held(`${name}{${labels}`, now) ? { counts: h.counts.map(() => 0), sum: 0, count: 0 } : h;
         const le = (b: string) => `${labels ? `${labels},` : ''}le="${b}"`;
-        def.buckets!.forEach((b, i) => { total += h.counts[i]; out.push(sample(`${name}_bucket`, le(String(b)), total)); });
-        out.push(sample(`${name}_bucket`, le('+Inf'), h.count), sample(`${name}_sum`, labels, h.sum), sample(`${name}_count`, labels, h.count));
+        def.buckets!.forEach((b, i) => { total += shown.counts[i]; out.push(sample(`${name}_bucket`, le(String(b)), total)); });
+        out.push(sample(`${name}_bucket`, le('+Inf'), shown.count), sample(`${name}_sum`, labels, shown.sum), sample(`${name}_count`, labels, shown.count));
       }
-      for (const src of [this.counters.get(name), this.live.values.get(name), gauges.values.get(name)]) {
+      for (const [labels, v] of this.counters.get(name) ?? []) out.push(sample(name, labels, this.held(`${name}{${labels}`, now) ? 0 : v));
+      for (const src of [this.live.values.get(name), gauges.values.get(name)]) {
         for (const [labels, v] of src ?? []) out.push(sample(name, labels, v));
       }
       if (out.length) lines.push(`# HELP ${name} ${def.help}`, `# TYPE ${name} ${def.type}`, ...out);
@@ -208,4 +242,4 @@ export class Metrics {
   }
 }
 
-export const metrics = new Metrics();
+export const metrics = new Metrics(60_000);

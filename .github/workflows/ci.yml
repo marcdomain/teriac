@@ -191,6 +191,30 @@ jobs:
           kubectl -n teriac rollout status statefulset/teriac-teriac-server --timeout=3m
           waitlog 'database restored from backup'
 
+  grafana:
+    name: Dashboards in Grafana ${{ matrix.grafana }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        grafana: [12.4.18, 13.4.1]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+
+      - name: Every panel works, with real Grafana and sample data
+        run: packages/server/e2e/grafana/run.sh ${{ matrix.grafana }} pictures
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: grafana-${{ matrix.grafana }}
+          path: pictures
+          retention-days: 7
+
   package:
     runs-on: ubuntu-latest
     steps:

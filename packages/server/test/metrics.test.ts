@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { connect } from 'node:net';
 import type { AddressInfo } from 'node:net';
-import { Metrics, Gauges, METRICS } from '../src/metrics.ts';
+import { Metrics, METRICS, resourceType } from '../src/metrics.ts';
 import { createHttpServer, routeOf } from '../src/http.ts';
 import { RateLimiter, clientIp, hashPassword, parseCookies } from '../src/auth.ts';
 import { exec } from '../src/runner.ts';
@@ -60,7 +60,23 @@ test('a run is counted from its record; project names only when asked for', () =
   assert.doesNotMatch(text, /acme|"prod"/);
   m.perProject = true;
   m.run(apply, 30);
-  assert.ok(m.render().includes(`teriac_project_runs_total{repo="${REPO}",project="prod",workspace="default",kind="apply",status="success"} 1\n`));
+  assert.ok(m.render().includes(`teriac_project_runs_total{repo="${REPO}",project="prod",workspace="default",kind="apply",status="success",engine=""} 1\n`));
+  assert.doesNotMatch(m.render(), /bob/, 'people only with perUser');
+  m.perUser = true;
+  m.run({ ...plan, engine: 'terraform 1.9.8', summary: JSON.stringify({ changes: [{ address: 'module.db["a.b"].aws_db_instance.main[0]', action: 'replace' }, { address: 'aws_s3_bucket.x', action: 'create' }] }), policy: JSON.stringify({ mode: 'audit', findings: [{ rule: 'no-public', severity: 'high' }] }) }, 5);
+  const who = `repo="${REPO}",project="prod",workspace="default",user="bob"`;
+  for (const line of [`teriac_project_runs_total{${who},kind="plan",status="success",engine="terraform 1.9.8"} 1`, `teriac_project_resources_total{${who},kind="plan",resource_type="aws_db_instance",action="replace"} 1`, `teriac_project_policy_findings_total{${who},rule="no-public",severity="high"} 1`, `teriac_project_plan_risk_total{${who},level="high"} 1`]) assert.ok(m.render().includes(`${line}\n`), line);
+  assert.equal(resourceType('module.a.module.b[1].random_id.x["module.y"]'), 'random_id');
+});
+
+test('a new series shows 0 for its first minute, so increase() counts its first event', () => {
+  const m = new Metrics(60_000);
+  m.inc('teriac_commands_total', { command: 'plan' }, 2);
+  m.observe('teriac_run_seconds', { kind: 'plan' }, 4);
+  const at = (s: number) => { const t = m.render(undefined, s * 1000); return [/commands_total\S+ (\d+)/.exec(t)![1], /run_seconds_count\S+ (\d+)/.exec(t)![1], /run_seconds_bucket\S+le="5"\} (\d+)/.exec(t)![1]]; };
+  assert.deepEqual([at(1000), at(1030), at(1060)], [['0', '0', '0'], ['0', '0', '0'], ['2', '1', '1']]);
+  m.inc('teriac_commands_total', { command: 'plan' });
+  assert.equal(at(1061)[0], '3', 'no delay once it is known');
 });
 
 test('delivery times: plan to apply, lead time once per PR, recovery from the first failure', () => {
@@ -109,12 +125,19 @@ test('/metrics: gauges, no names by default, per-project series on request, toke
 
 test('the Grafana dashboard and alert rules use only metrics teriac has', () => {
   const chart = join(import.meta.dirname, '../../../charts/teriac-server');
-  const dashboard = readFileSync(join(chart, 'dashboards/teriac.json'), 'utf-8');
-  const names = `${dashboard}\n${readFileSync(join(chart, 'alerts/teriac.yaml'), 'utf-8')}`.match(/\b(?:teriac|process|nodejs)_[a-z0-9_]+/g)!;
+  const boards = ['teriac-server', 'teriac-projects'].map(f => readFileSync(join(chart, `monitoring/${f}.json`), 'utf-8'));
+  const names = `${boards.join('\n')}\n${readFileSync(join(chart, 'monitoring/alerts.yaml'), 'utf-8')}`.match(/\b(?:teriac|process|nodejs)_[a-z0-9_]+/g)!;
   assert.ok(names.length > 100);
   for (const n of new Set(names)) assert.ok(METRICS[n] ?? METRICS[n.replace(/_(bucket|sum|count)$/, '')], n);
-  const ids = JSON.parse(dashboard).panels.map((p: { id: number }) => p.id);
-  assert.equal(new Set(ids).size, ids.length);
+  for (const text of boards) {
+    const board = JSON.parse(text) as { panels: { id: number; title: string; gridPos: { x: number; w: number }; targets?: { expr: string }[] }[]; templating: { list: { name: string }[] } };
+    assert.equal(new Set(board.panels.map(p => p.id)).size, board.panels.length);
+    const vars = new Set([...board.templating.list.map(v => v.name), '__interval', '__rate_interval', '__range']);
+    for (const p of board.panels) {
+      assert.ok(p.gridPos.x + p.gridPos.w <= 24, p.title);
+      for (const t of p.targets ?? []) for (const [, v] of t.expr.matchAll(/\$(\w+)/g)) assert.ok(vars.has(v), `${p.title}: $${v}`);
+    }
+  }
 });
 
 test('sign-in limit: the address the proxies saw, not one the caller made up', () => {
