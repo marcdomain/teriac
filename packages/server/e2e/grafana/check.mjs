@@ -56,10 +56,13 @@ const open = async (file, query, pictures) => {
 
 await open('teriac-server', '', true);
 await open('teriac-projects', '', true);
-const filtered = await open('teriac-projects', '&var-user=ada&var-kind=plan', false);
-const people = filtered.panels.find(p => p.title === 'People')?.text ?? '';
-if (!people.includes('ada') || people.includes('bola')) problems.push(`the Person filter does not filter: ${people.slice(0, 300)}`);
-for (const c of new Set(crashes)) console.log('page error:', c.slice(0, 300));
+// Each filter leaves only what it names: the Person one, and "More filters", which takes any label.
+for (const [query, keeps, drops] of [['&var-user=ada&var-kind=plan', 'ada', 'bola'], ['&var-filters=user%7C%3D%7Cbola', 'bola', 'ada']]) {
+  const people = (await open('teriac-projects', query, false)).panels.find(p => p.title === 'People')?.text ?? '';
+  if (!people.includes(keeps) || people.includes(drops)) problems.push(`${query} does not filter: ${people.slice(0, 300)}`);
+}
+// Grafana 13 asks for filter suggestions before the data source is picked, and carries on without them.
+for (const c of new Set(crashes)) if (!c.includes('_fetchRecommendedDrilldowns')) problems.push(`page error: ${c.slice(0, 300)}`);
 for (const p of problems) console.error('✖', p);
 chrome.kill();
 if (!problems.length) console.log('✔ every panel works');
