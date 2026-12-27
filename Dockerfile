@@ -9,13 +9,13 @@ COPY packages/server/package.json packages/server/
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
 # rclone uploads and restores database backups (S3, GCS, Azure). Pinned, and checked against
-# checksums from rclone's SHA256SUMS for v1.76.0, whose signature (key FBF737EC...FF3B54FA,
+# checksums from rclone's SHA256SUMS for v1.76.1, whose signature (key FBF737EC...FF3B54FA,
 # https://rclone.org/downloads/) was verified when they were copied here.
 FROM debian:trixie-slim AS rclone
 ARG TARGETARCH
-ARG RCLONE_VERSION=1.76.0
-ARG RCLONE_SHA256_amd64=b00f00b3266c3764413afe599d3ec316f6f43b3e0ea8a0bc1d186d2133e46df7
-ARG RCLONE_SHA256_arm64=ee169016675e23a69d77240565133ff7dbc9b33d16fa8f7053d4af39f1eaeb78
+ARG RCLONE_VERSION=1.76.1
+ARG RCLONE_SHA256_amd64=76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31
+ARG RCLONE_SHA256_arm64=3eef4b7ed3f71f9d8c37ab63939caafb35f61441819bb91c53b4ce5c1181c698
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl unzip \
  && rm -rf /var/lib/apt/lists/*
