@@ -2,6 +2,21 @@
 
 Each version ships the CLI on npm (`@marcdomain/teriac`) and teriac server's image (`ghcr.io/marcdomain/teriac-server`) and Helm chart (`oci://ghcr.io/marcdomain/charts/teriac-server`).
 
+## 0.4.2 (2026-12-27)
+
+- **Security, upgrade the server:**
+  - The image uses Node 26.15.1, which fixes CVE-2026-143945 (critical: memory corruption in `JSON.parse`). Running from source needs Node 26.15.1 or newer.
+  - A malformed request path could stop the server without signing in. It now gets a 400.
+  - The sign-in limit per address can no longer be dodged with a made-up `X-Forwarded-For`, and its memory use is capped. Behind two proxies (a CDN and an ingress), set `TERIAC_TRUSTED_PROXIES=2` (chart: `config.trustedProxies`).
+- **Grafana dashboard and alert rules**, ready to use or build on: [73 panels](https://github.com/marcdomain/teriac/blob/main/charts/teriac-server/dashboards/teriac.json) and [27 alerts](https://github.com/marcdomain/teriac/blob/main/charts/teriac-server/alerts/teriac.yaml) for Prometheus or Mimir. Chart: `grafanaDashboard.enabled`, `prometheusRule.enabled`.
+- **Many more Prometheus metrics** for Grafana dashboards and alerts: run, queue and delivery time histograms, resource changes, risk, policy, drift, locks, GitHub rate limits, AI tokens, HTTP, disk and more. [Full list](https://github.com/marcdomain/teriac/blob/main/packages/server/README.md#prometheus-metrics)
+  - `TERIAC_METRICS_PROJECTS` (chart: `metrics.projects`) adds series per project; `TERIAC_METRICS_TOKEN` (chart: `metrics.existingSecret`) protects `/metrics`. Both are off by default.
+  - `teriac_run_seconds` is now a histogram; its `_sum` and `_count` series are unchanged.
+- An apply cut short by a restart now keeps other PRs from applying that project until its PR merges or closes, and needs a new plan.
+- teriac's copies of its own PR comments are dropped 30 days after the PR closes, so the database and backups stay smaller.
+- Accented and other multi-byte characters are no longer garbled when Terraform's output arrives in pieces.
+- Another app's cookie on the same domain no longer breaks dashboard sign-in.
+
 ## 0.4.1 (2026-12-01)
 
 - New settings, off by default (nothing changes until you set them):

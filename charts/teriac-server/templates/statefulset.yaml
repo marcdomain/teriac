@@ -247,6 +247,15 @@ spec:
                   name: {{ . }}
                   key: api-token
             {{- end }}
+            - name: TERIAC_TRUSTED_PROXIES
+              value: {{ .Values.config.trustedProxies | quote }}
+            - name: TERIAC_METRICS_PROJECTS
+              value: {{ .Values.metrics.projects | quote }}
+            {{- with .Values.metrics.existingSecret }}
+            - name: TERIAC_METRICS_TOKEN
+              valueFrom:
+                secretKeyRef: { name: {{ . | quote }}, key: metrics-token }
+            {{- end }}
             - name: TERIAC_SESSION_SECRET_FILE
               value: /secrets/session/session-secret
             - name: TERIAC_SESSION_HOURS

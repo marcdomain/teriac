@@ -43,6 +43,7 @@ config:
   logLevel: info
   logRetentionDays: ""          # clear run logs this many days after a PR's last apply
   redeliverMissed: true         # on start, ask GitHub to resend webhooks missed while down
+  trustedProxies: 1             # proxies in front of teriac (ingress: 1; CDN and ingress: 2), for the sign-in limit
   redeliverWindowMinutes: 60    # only those from the last N minutes
   seasonalLogo: true            # Christmas hat on the dashboard, 1 December to 6 January
 
@@ -289,10 +290,25 @@ verticalPodAutoscaler:          # needs VPA in the cluster
     cpu: "4"
     memory: 8Gi
 
+metrics:                        # /metrics for Prometheus, Mimir, Grafana
+  projects: false               # true: series per repo and project (names appear on /metrics)
+  existingSecret: ""            # Secret with key `metrics-token`: scrapes then need it as a bearer token
+
 serviceMonitor:                 # Prometheus Operator scraping of /metrics
   enabled: false
   interval: 30s
   labels: {}
+
+grafanaDashboard:               # a ConfigMap Grafana's dashboard sidecar picks up (dashboards/teriac.json)
+  enabled: false
+  labels: { grafana_dashboard: "1" }   # what your sidecar looks for
+  annotations: {}               # e.g. { grafana_folder: Platform }
+
+prometheusRule:                 # Prometheus Operator alert rules (alerts/teriac.yaml)
+  enabled: false
+  labels: {}                    # what your Prometheus selects, e.g. { release: kube-prometheus-stack }
+  disabled: []                  # alerts to leave out, by name, e.g. [TeriacDriftFound]
+  alertLabels: {}               # added to every alert, e.g. { team: platform }
 
 networkPolicy:
   enabled: false

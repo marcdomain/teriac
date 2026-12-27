@@ -21,9 +21,10 @@ import type { ServerConfig } from './config.ts';
 import { Avatars, roundAvatarSvg } from './avatars.ts';
 import {
   type AuthConfig, type Oidc, type Role, type Session, checkLogin, newSession, parseCookies, unsign,
-  RateLimiter, cookie, SESSION_COOKIE, OIDC_COOKIE, GITHUB_COOKIE, type GitHubLogin, type GitHubUserToken,
+  RateLimiter, clientIp, cookie, SESSION_COOKIE, OIDC_COOKIE, GITHUB_COOKIE, type GitHubLogin, type GitHubUserToken,
 } from './auth.ts';
 import { metrics } from './metrics.ts';
+import { collect } from './collect.ts';
 import YAML from 'yaml';
 import { label, resolveAi, type Ai } from './ai.ts';
 import { christmas } from './season.ts';
@@ -60,6 +61,21 @@ try { SPINNER = readFileSync(join(WEB_DIR, 'spinner.gif')); } catch { /* not shi
 let VERSION = 'dev';
 try { VERSION = JSON.parse(readFileSync(join(WEB_DIR, '..', 'package.json'), 'utf-8')).version ?? 'dev'; } catch { /* not shipped */ }
 const STARTED_AT = new Date().toISOString();
+
+// A request's route for /metrics: a fixed list, so made-up paths can't add series.
+const ROUTES = new Set(['/healthz', '/readyz', '/metrics', '/assets/spinner.gif', '/auth/config', '/auth/login', '/auth/logout',
+  '/auth/oidc/login', '/auth/oidc/callback', '/auth/github/login', '/auth/github/callback',
+  ...['me', 'stats', 'locks', 'locks/unlock', 'ai', 'ai/policy', 'adopt', 'grants', 'grants/:id/revoke', 'backups', 'backups/run',
+    'applies', 'applies/pause', 'applies/resume', 'commands', 'drift', 'drift/run', 'drift/schedules', 'runs', 'runs/search', 'runs/:id',
+    'runs/:id/ai', 'runs/:id/ask', 'runs/:id/live', 'audit', 'audit/search', 'facets', 'policy/search', 'projects', 'ping', 'safety'].map(p => `/api/${p}`)]);
+export const routeOf = (path: string): string => {
+  const p = path.replace(/\/\d+(?=\/|$)/g, '/:id');
+  if (ROUTES.has(p)) return p;
+  if (path === '/events/github') return path;
+  if (path.startsWith('/avatars/')) return '/avatars';
+  if (path.startsWith('/.well-known/')) return '/.well-known';
+  return WEB[path] || FONTS[path] ? 'dashboard' : 'other';
+};
 const statsCache = new Map<string, { at: number; data: ReturnType<Store['stats']> }>();
 
 
@@ -237,7 +253,16 @@ export const createHttpServer = (deps: HttpDeps): Server => {
     return (await deps.app.mayUnlock(adapter, lock, who.login).catch(() => ({ allowed: false }))).allowed;
   };
   return createServer(async (req, res) => {
-  const url = new URL(req.url ?? '/', 'http://localhost');
+  // A path the URL parser refuses ("//") must not throw here: outside the try it would stop the server.
+  const url = URL.parse(req.url ?? '/', 'http://localhost');
+  if (!url) return send(res, 400, { error: 'bad request' });
+  const started = Date.now();
+  res.on('close', () => {
+    const route = routeOf(url.pathname);
+    const method = ['GET', 'POST'].includes(req.method ?? '') ? req.method! : 'other';
+    metrics.inc('teriac_http_requests_total', { method, route, code: res.headersSent ? res.statusCode : 'aborted' });
+    if (route !== '/api/runs/:id/live') metrics.observe('teriac_http_request_seconds', { route }, (Date.now() - started) / 1000);
+  });
   try {
     if (req.method === 'GET' && url.pathname === '/healthz') return send(res, 200, { ok: true });
     if (req.method === 'GET' && url.pathname === '/readyz') {
@@ -253,15 +278,9 @@ export const createHttpServer = (deps: HttpDeps): Server => {
       return res.end(SPINNER);
     }
     if (req.method === 'GET' && url.pathname === '/metrics') {
-      const extra: Record<string, number> = { teriac_locks: deps.store.allLocks().length };
-      if (deps.backups) {
-        const recent = deps.store.recentBackups(50);
-        const ok = recent.find(b => b.ok);
-        extra.teriac_backup_last_ok = recent[0] ? (recent[0].ok ? 1 : 0) : 1;
-        extra.teriac_backup_last_success_timestamp_seconds = ok ? Math.floor(Date.parse(ok.at) / 1000) : 0;
-        if (ok?.bytes) extra.teriac_backup_last_size_bytes = ok.bytes;
-      }
-      return send(res, 200, metrics.render(extra), 'text/plain; version=0.0.4');
+      const token = deps.config?.metricsToken;
+      if (token && !tokenOk(req, token)) return send(res, 401, { error: 'metrics need a bearer token' });
+      return send(res, 200, metrics.render(collect({ ...deps, version: VERSION })), 'text/plain; version=0.0.4; charset=utf-8');
     }
 
     const hook = /^\/events\/([a-z]+)$/.exec(url.pathname);
@@ -270,6 +289,7 @@ export const createHttpServer = (deps: HttpDeps): Server => {
       if (!adapter) return send(res, 404, { error: 'platform not configured' });
       const raw = await readBody(req);
       if (!adapter.verify(req.headers, raw)) {
+        metrics.inc('teriac_webhooks_rejected_total', { platform: hook[1] });
         log.warn('webhook signature rejected', { platform: hook[1] });
         return send(res, 401, { error: 'bad signature' });
       }
@@ -297,19 +317,21 @@ export const createHttpServer = (deps: HttpDeps): Server => {
       if (auth.passwordLogin === false) return send(res, 404, { error: 'Password sign-in is turned off on this server.' });
       const body = JSON.parse((await readBody(req)).toString('utf-8') || '{}');
       const username = String(body.username ?? '');
-      const ip = String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? '').split(',')[0].trim();
+      const ip = clientIp(req.headers['x-forwarded-for'], req.socket.remoteAddress, deps.config?.trustedProxies);
       const loginLimiter = deps.loginLimiter ?? defaultLimiter;
       if (!loginLimiter.allow(`ip:${ip}`) || !loginLimiter.allow(`user:${username}`)) {
         return send(res, 429, { error: 'Too many sign-in attempts. Wait 15 minutes and try again.' });
       }
       const user = checkLogin(auth.users, username, String(body.password ?? ''));
       if (!user) {
+        metrics.inc('teriac_logins_total', { via: 'password', result: 'failed' });
         log.warn('dashboard sign-in failed', { username, ip });
         return send(res, 401, { error: 'Wrong username or password.' });
       }
       loginLimiter.reset(`user:${username}`);
       const { session, setCookie } = newSession(auth, { sub: user.username, name: user.name ?? user.username, role: user.role ?? 'viewer', via: 'password' });
       res.setHeader('Set-Cookie', setCookie);
+      metrics.inc('teriac_logins_total', { via: 'password', result: 'ok' });
       log.info('dashboard sign-in', { user: session.sub, via: 'password', role: session.role });
       return send(res, 200, { name: session.name, role: session.role });
     }
@@ -324,9 +346,11 @@ export const createHttpServer = (deps: HttpDeps): Server => {
       try {
         const who = await deps.oidc.finish(url.searchParams, parseCookies(req.headers.cookie)[OIDC_COOKIE], auth.sessionSecret);
         const { session, setCookie } = newSession(auth, who);
+        metrics.inc('teriac_logins_total', { via: 'oidc', result: 'ok' });
         log.info('dashboard sign-in', { user: session.sub, via: 'oidc', role: session.role });
         return redirect(res, '/#overview', [setCookie, clearState]);
       } catch (err) {
+        metrics.inc('teriac_logins_total', { via: 'oidc', result: 'failed' });
         log.warn('single sign-on failed', { err });
         return redirect(res, `/#signin-error=${encodeURIComponent((err as Error).message)}`, [clearState]);
       }
@@ -344,9 +368,11 @@ export const createHttpServer = (deps: HttpDeps): Server => {
         deps.store.setAccess(r.session.sub, r.repos, r.session.role);
         ghTokens.set(r.session.sub, r.token);
         const { session, setCookie } = newSession({ ...auth, sessionHours: Math.min(auth.sessionHours, GITHUB_SESSION_HOURS) }, r.session);
+        metrics.inc('teriac_logins_total', { via: 'github', result: 'ok' });
         log.info('dashboard sign-in', { user: session.sub, via: 'github', role: session.role, repos: r.repos.length });
         return redirect(res, '/#overview', [setCookie, clearState]);
       } catch (err) {
+        metrics.inc('teriac_logins_total', { via: 'github', result: 'failed' });
         log.warn('GitHub sign-in failed', { err });
         return redirect(res, `/#signin-error=${encodeURIComponent((err as Error).message)}`, [clearState]);
       }
@@ -646,6 +672,8 @@ export const createHttpServer = (deps: HttpDeps): Server => {
         if (!deps.app.live?.has(id) && (run.status === 'running' || run.status === 'queued')) {
           for (let i = 0; i < 40 && !deps.app.live?.has(id) && !closed; i++) await new Promise(r => setTimeout(r, 250));
         }
+        // The viewer left while this waited: nothing to stream, and "close" won't fire again.
+        if (closed) return;
         const finish = () => { clearInterval(ping); if (!res.writableEnded) { event('done', {}); res.end(); } };
         const sub = deps.app.live?.subscribe(id, (lines, done) => {
           if (lines.length && !res.writableEnded) event('lines', lines);

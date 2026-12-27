@@ -193,6 +193,9 @@ export interface ServerConfig {
   ai?: AiConfig;                          // AI reviews and help (TERIAC_AI_*), off unless a provider is set
   aiPolicy?: AiOverride;                  // `ai` at the top of repos.yaml
   cloudPolicy?: CloudConfig;              // `cloud` at the top of repos.yaml
+  trustedProxies?: number;                // TERIAC_TRUSTED_PROXIES (default 1): proxies in front, for the sign-in limit per address
+  metricsToken?: string;                  // TERIAC_METRICS_TOKEN: /metrics then needs it as a bearer token
+  metricsProjects?: boolean;              // TERIAC_METRICS_PROJECTS: series per repo and project (default off)
   seasonalLogo?: boolean;                 // TERIAC_SEASONAL_LOGO (default on): the Christmas hat in season
 }
 
@@ -458,6 +461,12 @@ const parseDays = (v: string | undefined): number | undefined => {
   return n;
 };
 
+const parseProxies = (v: string | undefined): number => {
+  const n = Number(v?.trim() || 1);
+  if (!Number.isInteger(n) || n < 0) throw new Error(`TERIAC_TRUSTED_PROXIES must be a whole number, 0 or more, not "${v}"`);
+  return n;
+};
+
 const parseBool = (v: string | undefined, name: string): boolean | undefined => {
   const s = (v ?? '').trim().toLowerCase();
   if (!s) return undefined;
@@ -561,6 +570,9 @@ export const loadConfig = (env: NodeJS.ProcessEnv = process.env): ServerConfig =
     ai: loadAiConfig(env),
     aiPolicy: policy.aiPolicy,
     cloudPolicy: policy.cloudPolicy,
+    trustedProxies: parseProxies(env.TERIAC_TRUSTED_PROXIES),
+    metricsToken: readSecret(env, 'TERIAC_METRICS_TOKEN')?.trim() || undefined,
+    metricsProjects: parseBool(env.TERIAC_METRICS_PROJECTS, 'TERIAC_METRICS_PROJECTS') ?? false,
     seasonalLogo: parseBool(env.TERIAC_SEASONAL_LOGO, 'TERIAC_SEASONAL_LOGO') ?? true,
   };
 };

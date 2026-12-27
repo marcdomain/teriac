@@ -1,6 +1,7 @@
 // Runs plan / apply for one project with the exact tool versions it pins.
 import { UsageSampler, combineUsage, type Usage } from './usage.ts';
 import { spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { mkdirSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import type { Project } from './discovery.ts';
@@ -77,8 +78,11 @@ export const exec = (
   const sampler = opts.measure && child.pid ? new UsageSampler(child.pid) : null;
   let output = '';
   let stdout = '';
+  // A character can be split across two chunks: the decoder keeps its first bytes for the next one.
+  const decode = { out: new StringDecoder('utf8'), err: new StringDecoder('utf8') };
   const add = (chunk: Buffer, isStdout: boolean) => {
-    const text = chunk.toString('utf-8');
+    const text = (isStdout ? decode.out : decode.err).write(chunk);
+    if (!text) return;
     if (isStdout && opts.captureStdout) { stdout += text; return; }
     output += text;
     if (output.length > MAX_OUTPUT) output = output.slice(output.length - MAX_OUTPUT);

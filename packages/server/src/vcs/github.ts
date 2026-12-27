@@ -6,6 +6,7 @@ import type {
 } from './types.ts';
 import type { GitHubConfig } from '../config.ts';
 import { addSecret, log } from '../log.ts';
+import { metrics } from '../metrics.ts';
 
 type Headers = Record<string, string | string[] | undefined>;
 const header = (h: Headers, name: string) => {
@@ -44,6 +45,20 @@ class TtlCache<V> {
   }
 }
 
+// Counts GitHub API calls and how long they take.
+const measured = (f: typeof fetch): typeof fetch => async (url, init) => {
+  const started = Date.now();
+  let code = 'error';
+  try {
+    const res = await f(url, init);
+    code = String(res.status);
+    return res;
+  } finally {
+    metrics.inc('teriac_github_requests_total', { code });
+    metrics.observe('teriac_github_request_seconds', {}, (Date.now() - started) / 1000);
+  }
+};
+
 export class GitHubAdapter implements VcsAdapter {
   readonly platform = 'github' as const;
   readonly commentLimit = 65000;
@@ -60,7 +75,7 @@ export class GitHubAdapter implements VcsAdapter {
 
   constructor(cfg: GitHubConfig, fetchImpl: typeof fetch = fetch) {
     this.cfg = cfg;
-    this.fetchImpl = fetchImpl;
+    this.fetchImpl = measured(fetchImpl);
     addSecret(cfg.webhookSecret);
     addSecret(cfg.clientSecret);
     this.secrets();
@@ -231,6 +246,14 @@ export class GitHubAdapter implements VcsAdapter {
       },
       body: body ? JSON.stringify(body) : undefined,
     });
+    // Rate limits are per installation of the App.
+    const limit = res.headers.get('x-ratelimit-limit');
+    if (limit) {
+      const labels = { installation: await this.installationFor(repo), resource: res.headers.get('x-ratelimit-resource') ?? 'core' };
+      metrics.gauge('teriac_github_rate_limit', Number(limit), labels);
+      metrics.gauge('teriac_github_rate_limit_remaining', Number(res.headers.get('x-ratelimit-remaining')), labels);
+      metrics.gauge('teriac_github_rate_limit_reset_timestamp_seconds', Number(res.headers.get('x-ratelimit-reset')), labels);
+    }
     const text = await res.text();
     // A token GitHub no longer accepts (revoked, or its key rotated away): get a new one
     // and try once more, so a running job carries on.

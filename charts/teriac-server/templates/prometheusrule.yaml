@@ -1,0 +1,27 @@
+{{- if .Values.prometheusRule.enabled }}
+{{- $v := .Values.prometheusRule }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "teriac.fullname" . }}
+  labels:
+    {{- include "teriac.labels" . | nindent 4 }}
+    {{- with $v.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    {{- range (.Files.Get "alerts/teriac.yaml" | fromYaml).groups }}
+    {{- $rules := list }}
+    {{- range .rules }}
+    {{- if not (has .alert $v.disabled) }}
+    {{- $rules = append $rules (merge (dict "labels" (merge (dict) .labels $v.alertLabels)) .) }}
+    {{- end }}
+    {{- end }}
+    {{- if $rules }}
+    - name: {{ .name }}
+      rules:
+        {{- toYaml $rules | nindent 8 }}
+    {{- end }}
+    {{- end }}
+{{- end }}

@@ -113,7 +113,9 @@ export const unsign = <T extends { exp: number }>(value: string | undefined, sec
 export const parseCookies = (header: string | undefined): Record<string, string> =>
   Object.fromEntries((header ?? '').split(';').map(c => c.trim()).filter(Boolean).map(c => {
     const i = c.indexOf('=');
-    return [c.slice(0, i), decodeURIComponent(c.slice(i + 1))];
+    const raw = c.slice(i + 1);
+    // Another app's cookie on the same domain may not be URL-encoded: keep it as it is.
+    try { return [c.slice(0, i), decodeURIComponent(raw)]; } catch { return [c.slice(0, i), raw]; }
   }));
 
 export const cookie = (name: string, value: string, cfg: AuthConfig, maxAgeSeconds: number) =>
@@ -128,16 +130,30 @@ export const newSession = (cfg: AuthConfig, s: Omit<Session, 'exp'>): { session:
   return { session, setCookie: cookie(SESSION_COOKIE, sign(session, cfg.sessionSecret), cfg, cfg.sessionHours * 3600) };
 };
 
+// The caller's address. Each proxy adds the address it saw to the end of X-Forwarded-For, and
+// callers can put anything before that: with N proxies in front, only the Nth from the end counts.
+export const clientIp = (forwarded: string | string[] | undefined, socket: string | undefined, proxies = 1): string => {
+  const chain = [...String(forwarded ?? '').split(',').map(s => s.trim()).filter(Boolean), socket ?? ''];
+  return chain[Math.max(0, chain.length - 1 - proxies)];
+};
+
 // ---- brute-force protection -------------------------------------------------------
 
 export class RateLimiter {
   private hits = new Map<string, number[]>();
+  private swept = Date.now();
   private max: number;
   private windowMs: number;
   constructor(max = 10, windowMs = 15 * 60_000) { this.max = max; this.windowMs = windowMs; }
   // True when `key` is still under the limit (and counts this attempt).
   allow(key: string): boolean {
     const t = Date.now();
+    // Forget old keys, so made-up names and addresses can't fill the memory.
+    if (t - this.swept > this.windowMs || this.hits.size > 10_000) {
+      this.swept = t;
+      for (const [k, v] of this.hits) if (t - v.at(-1)! >= this.windowMs) this.hits.delete(k);
+      for (const k of this.hits.keys()) { if (this.hits.size <= 10_000) break; this.hits.delete(k); }
+    }
     const list = (this.hits.get(key) ?? []).filter(x => t - x < this.windowMs);
     list.push(t);
     this.hits.set(key, list);

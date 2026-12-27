@@ -1,0 +1,200 @@
+# teriac alert rules. A plain Prometheus rule file: load it with `rule_files`, or into Mimir with
+# `mimirtool rules load`. On Kubernetes the chart installs it (prometheusRule.enabled).
+# Thresholds are starting points. severity: critical (act now), warning (look today), info.
+groups:
+  - name: teriac-server
+    rules:
+      - alert: TeriacDown
+        expr: absent(teriac_build_info)
+        for: 10m
+        labels: { severity: critical }
+        annotations:
+          summary: teriac is down or not scraped
+          description: No teriac metrics for 10 minutes. PRs are not planned or applied while it is down.
+      - alert: TeriacNotReady
+        expr: teriac_ready == 0
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: teriac has not been ready for 15 minutes
+          description: It may be shutting down and waiting for a long apply to finish. New events are saved and run after the restart.
+      - alert: TeriacRestarting
+        expr: (changes(process_start_time_seconds[1h]) > 2) and on (job, instance) teriac_build_info
+        labels: { severity: warning }
+        annotations:
+          summary: teriac restarted {{ $value }} times in an hour
+          description: Check the last lines of the previous container's log, and its memory limit.
+      - alert: TeriacApplyInterrupted
+        expr: (teriac_audit_events_total{action="apply_interrupted"} > 0) and on (job, instance) (time() - process_start_time_seconds < 3600)
+        labels: { severity: critical }
+        annotations:
+          summary: A restart cut {{ $value }} apply(s) short
+          description: The infrastructure may be half changed. The PR has the next steps; plan again to see what is left.
+      - alert: TeriacEventFailures
+        expr: sum by (cluster, namespace, job, kind) (increase(teriac_event_failures_total[15m])) > 3
+        labels: { severity: warning }
+        annotations:
+          summary: teriac fails to handle {{ $labels.kind }} events
+          description: Over 3 unexpected errors in 15 minutes. Look for "event failed" or "command failed" in the log.
+      - alert: TeriacEventLoopLag
+        expr: nodejs_eventloop_lag_p99_seconds > 0.5 and on (job, instance) teriac_build_info
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: teriac is slow to respond
+          description: Event loop delay is {{ $value | humanizeDuration }} (p99). Give the pod more CPU, or lower TERIAC_PARALLELISM.
+      - alert: TeriacDiskLow
+        expr: teriac_data_free_bytes / teriac_data_size_bytes < 0.1
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: teriac's data volume has {{ $value | humanizePercentage }} left
+          description: Checkouts, plans, provider caches and the database live there. Grow the volume, or set log_retention_days.
+      - alert: TeriacDiskAlmostFull
+        expr: teriac_data_free_bytes / teriac_data_size_bytes < 0.03
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: teriac's data volume has {{ $value | humanizePercentage }} left
+          description: Plans, applies and the database stop working when it is full.
+  - name: teriac-runs
+    rules:
+      - alert: TeriacApplyFailed
+        expr: sum by (cluster, namespace, job) (increase(teriac_runs_total{kind="apply",status="failed"}[15m])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: An apply failed
+          description: The change may be partly applied, and its project stays locked to that PR. See the failed runs on the teriac dashboard.
+      - alert: TeriacPlansFailing
+        expr: |
+          sum by (cluster, namespace, job) (increase(teriac_runs_total{kind="plan",status="failed"}[1h]))
+            / sum by (cluster, namespace, job) (increase(teriac_runs_total{kind="plan"}[1h])) > 0.5
+          and sum by (cluster, namespace, job) (increase(teriac_runs_total{kind="plan"}[1h])) >= 5
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of plans failed in the last hour"
+          description: When most plans fail at once, look at what they share, such as cloud credentials, a registry or the state backend.
+      - alert: TeriacRunsQueueing
+        expr: min_over_time(teriac_run_queue_length[15m]) > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: Runs keep waiting for a free slot
+          description: "{{ $value }} or more runs have waited for 20 minutes. Raise TERIAC_PARALLELISM, with the memory to match."
+      - alert: TeriacApplyNotMerged
+        expr: time() - teriac_oldest_unmerged_apply_timestamp_seconds > 86400
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: A change was applied {{ $value | humanizeDuration }} ago and is not merged
+          description: Nobody else can apply that project until its PR merges or closes.
+      - alert: TeriacOldLock
+        expr: time() - teriac_oldest_lock_timestamp_seconds > 3 * 86400
+        for: 5m
+        labels: { severity: info }
+        annotations:
+          summary: A project has been locked for {{ $value | humanizeDuration }}
+          description: Merge, close or unlock the PR that holds it.
+  - name: teriac-drift
+    rules:
+      - alert: TeriacDriftFound
+        expr: teriac_drift_projects{status="drift"} > 0
+        for: 15m
+        labels: { severity: info }
+        annotations:
+          summary: "{{ $value }} project(s) no longer match their code"
+          description: Something was changed outside Terraform, or merged but not applied. See the Drift page.
+      - alert: TeriacDriftChecksFailing
+        expr: teriac_drift_projects{status="error"} > 0 or increase(teriac_drift_run_failures_total[1h]) > 0
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: Drift checks fail
+          description: Drift in those projects goes unseen until this is fixed. See the Drift page and "drift run failed" in the log.
+  - name: teriac-guardrails
+    rules:
+      - alert: TeriacAppliesPaused
+        expr: teriac_applies_paused == 1
+        for: 4h
+        labels: { severity: warning }
+        annotations:
+          summary: All applies have been paused for 4 hours
+          description: Resume them on the teriac dashboard once the emergency is over.
+      - alert: TeriacEmergencyAccess
+        expr: teriac_emergency_grants_active > 0
+        labels: { severity: info }
+        annotations:
+          summary: "{{ $value }} emergency access grant(s) in force"
+          description: See the Access page for who has it, why and until when.
+      - alert: TeriacCommentTampered
+        expr: sum by (cluster, namespace, job) (increase(teriac_audit_events_total{action=~"comment_(edited|deleted)"}[15m])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: Someone edited or deleted a teriac comment
+          description: teriac reposted the original on the PR. The audit log says who.
+      - alert: TeriacSecretInOutput
+        expr: sum by (cluster, namespace, job) (increase(teriac_secrets_found_total[15m])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: Terraform output had something that looks like a secret
+          description: teriac hid it. Find where it comes from, and rotate it if it is real.
+      - alert: TeriacSignInFailures
+        expr: sum by (cluster, namespace, job) (increase(teriac_logins_total{result="failed"}[10m])) > 20
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value | humanize }} failed dashboard sign-ins in 10 minutes"
+          description: Someone may be guessing passwords. The log has the addresses.
+      - alert: TeriacWebhooksRejected
+        expr: sum by (cluster, namespace, job) (increase(teriac_webhooks_rejected_total[15m])) > 5
+        labels: { severity: warning }
+        annotations:
+          summary: teriac refuses webhooks with a bad signature
+          description: The webhook secret differs between GitHub and teriac, or someone else is posting to /events/github.
+  - name: teriac-dependencies
+    rules:
+      - alert: TeriacGitHubErrors
+        expr: |
+          sum by (cluster, namespace, job) (rate(teriac_github_requests_total{code=~"error|401|403|429|5.."}[10m]))
+            / sum by (cluster, namespace, job) (rate(teriac_github_requests_total[10m])) > 0.1
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of GitHub requests fail"
+          description: Check githubstatus.com, the App's key and permissions, and the rate limit.
+      - alert: TeriacGitHubRateLimitLow
+        expr: (teriac_github_rate_limit_remaining / teriac_github_rate_limit < 0.1) and (teriac_github_rate_limit_reset_timestamp_seconds > time())
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of GitHub's {{ $labels.resource }} rate limit is left"
+          description: At zero, comments, checks and plans fail until the window resets.
+      - alert: TeriacNotificationsFailing
+        expr: sum by (cluster, namespace, job, type) (increase(teriac_notifications_total{result="failed"}[30m])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: Messages to {{ $labels.type }} fail
+          description: Drift reports and apply notices may not reach anyone. Look for "notification failed" in the log.
+      - alert: TeriacAIFailing
+        expr: |
+          sum by (cluster, namespace, job) (increase(teriac_ai_requests_total{result="error"}[30m]))
+            / sum by (cluster, namespace, job) (increase(teriac_ai_requests_total[30m])) > 0.5
+          and sum by (cluster, namespace, job) (increase(teriac_ai_requests_total[30m])) >= 5
+        labels: { severity: info }
+        annotations:
+          summary: Most AI requests fail
+          description: Plans and applies carry on without AI help. The Guardrails page shows the last error and what to do.
+      - alert: TeriacBackupFailed
+        expr: teriac_backup_last_ok == 0
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: The last database backup failed
+          description: The dashboard shows the error.
+      - alert: TeriacBackupOld
+        expr: (time() - teriac_backup_last_success_timestamp_seconds > 2 * 86400) and teriac_backup_last_success_timestamp_seconds > 0
+        for: 10m
+        labels: { severity: critical }
+        annotations:
+          summary: The last good backup is {{ $value | humanizeDuration }} old
+          description: Losing the volume now loses everything since. Raise the limit if you back up less than daily.

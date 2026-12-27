@@ -14,6 +14,7 @@ import { RISK_LEVELS } from './safety-config.ts';
 import type { Risk } from './risk.ts';
 import { validatePolicies, evaluateRules, SEVERITIES, type PolicyRule, type Severity } from './policies.ts';
 import { log } from './log.ts';
+import { metrics } from './metrics.ts';
 
 import {
   AI_PROVIDERS, AI_FEATURES, AI_REVIEW_MODES, DEFAULT_MODEL, loadAiConfig, validateAiOverride, resolveAi, important, label, modelFor, aiErrorHint,
@@ -151,6 +152,15 @@ export class Ai {
   lastOk: string | null = null;
   lastError: { at: string; what: string; model: string; status: number | null; message: string; hint: string } | null = null;
 
+  private count(what: string, model: string, result: string, started: number, usage?: BetaMessage['usage']) {
+    const feature = what.replaceAll(' ', '_');
+    metrics.inc('teriac_ai_requests_total', { feature, model: label({ model }), result });
+    metrics.observe('teriac_ai_request_seconds', { feature }, (Date.now() - started) / 1000);
+    if (!usage) return;
+    const types = { input: usage.input_tokens, output: usage.output_tokens, cache_read: usage.cache_read_input_tokens, cache_write: usage.cache_creation_input_tokens };
+    for (const [type, n] of Object.entries(types)) metrics.inc('teriac_ai_tokens_total', { type, model: label({ model }) }, n ?? 0);
+  }
+
   private failed(what: string, model: string, err: unknown) {
     const e = err as { status?: number; message?: string };
     const message = String(e.message ?? err).replace(/\s+/g, ' ').slice(0, 300);
@@ -175,6 +185,7 @@ export class Ai {
   // every caller carries on without AI help.
   async json<T>(what: string, user: string, schema: Record<string, unknown>, s: AiSettings = this.defaults, maxTokens = 16000): Promise<T | null> {
     const started = Date.now();
+    let answered = false;
     try {
       const call = await this.call;
       const msg = await call({
@@ -183,12 +194,15 @@ export class Ai {
         output_config: { effort: s.effort, format: { type: 'json_schema', schema } },
         messages: [{ role: 'user', content: cut(user, MAX_INPUT) }],
       });
+      this.count(what, s.model, msg.stop_reason === 'refusal' ? 'declined' : msg.stop_reason === 'max_tokens' ? 'cut_off' : 'ok', started, msg.usage);
+      answered = true;
       if (msg.stop_reason === 'refusal') { log.warn('ai declined', { what, category: msg.stop_details?.category ?? null }); return null; }
       if (msg.stop_reason === 'max_tokens') { log.warn('ai answer cut off', { what }); return null; }
       this.lastOk = new Date().toISOString();
       log.info('ai answered', { what, ms: Date.now() - started, input: msg.usage.input_tokens, output: msg.usage.output_tokens, cached: msg.usage.cache_read_input_tokens ?? 0 });
       return JSON.parse(textOf(msg)) as T;
     } catch (err) {
+      if (!answered) this.count(what, s.model, 'error', started);
       this.failed(what, s.model, err);
       return null;
     }
@@ -435,15 +449,19 @@ export class Ai {
         untrusted('question', question.slice(0, 2000)),
       ].join('\n\n'),
     }];
+    let started = 0; // set while a request is going
     try {
       const call = await this.call;
       for (let turn = 0; turn < 8; turn++) {
+        started = Date.now();
         const msg = await call({
           ...this.base(8000, s),
           system: [{ type: 'text', text: SYSTEM_BASE, cache_control: { type: 'ephemeral' } }],
           ...(tools.length ? { tools } : {}),
           messages,
         } as MessageCreateParamsNonStreaming);
+        this.count('ask', s.model, msg.stop_reason === 'refusal' ? 'declined' : 'ok', started, msg.usage);
+        started = 0;
         if (msg.stop_reason === 'refusal') return null;
         messages.push({ role: 'assistant', content: msg.content as Extract<BetaMessageParam['content'], unknown[]> });
         this.lastOk = new Date().toISOString();
@@ -461,6 +479,7 @@ export class Ai {
       }
       return null;
     } catch (err) {
+      if (started) this.count('ask', s.model, 'error', started);
       this.failed('ask', s.model, err);
       return null;
     }
