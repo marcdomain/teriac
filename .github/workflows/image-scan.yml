@@ -1,0 +1,23 @@
+name: Scan the published image
+
+# The published image doesn't change, but new CVEs are found in what it holds. A failed run
+# means: release a patch version.
+on:
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: anchore/scan-action@e1165082ffb1fe366ebaf02d8526e7c4989ea9d2 # v7.4.0
+        with:
+          image: ghcr.io/${{ github.repository_owner }}/teriac-server:latest
+          severity-cutoff: high
+          only-fixed: true
+          fail-build: true
+          output-format: table

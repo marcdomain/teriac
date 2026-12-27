@@ -23,9 +23,9 @@ jobs:
           - { os: macos-latest, node: 22 }
           - { os: macos-latest, node: 24 }
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ matrix.node }}
           cache: 'npm'
@@ -63,9 +63,9 @@ jobs:
     name: teriac-server / node 26
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 26
           cache: 'npm'
@@ -82,13 +82,17 @@ jobs:
     name: teriac-server image, e2e and Helm on kind
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
 
       - name: Lint chart
         run: |
           helm lint charts/teriac-server --set github.appId=1 --set github.existingSecret=s --set 'config.repoAllowlist={github.com/acme/*}'
+          # Everything for monitoring turned on.
+          helm template t charts/teriac-server --set github.appId=1 --set github.existingSecret=s --set 'config.repoAllowlist={github.com/acme/*}' \
+            --set serviceMonitor.enabled=true --set grafanaDashboard.enabled=true --set prometheusRule.enabled=true --set metrics.existingSecret=m > all.yaml
+          for want in 'kind: PrometheusRule' 'kind: ServiceMonitor' 'grafana_dashboard: "1"' 'alert: TeriacDown' 'key: metrics-token'; do grep -q "$want" all.yaml || { echo "missing: $want"; exit 1; }; done
           # Missing required values must fail with a clear message.
           if helm template t charts/teriac-server > /dev/null 2> err.txt; then echo "expected a failure"; exit 1; fi
           grep -q 'github.appId is required' err.txt
@@ -105,6 +109,9 @@ jobs:
           refused 'must be a cron expression with 5 fields' --set backup.backend.s3.bucket=b --set backup.schedule=24h
           refused 'backup.backend.azure.accountName is required' --set backup.backend.azure.container=c
           refused 'may not contain' --set backup.backend.gcs.bucket=b --set backup.backend.gcs.path=a/../b
+
+      - name: Test the alert rules
+        run: docker run --rm -v "$PWD:/w" -w /w --entrypoint promtool prom/prometheus:v3.17.0 test rules packages/server/test/alerts.test.yaml
 
       - name: Build image
         run: docker build -t teriac-server:ci .
@@ -139,7 +146,7 @@ jobs:
           kubectl cluster-info --context kind-teriac-ci
           get kubernetes-sigs/gateway-api v1.6.3 standard-install.yaml
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 26
 
@@ -187,9 +194,9 @@ jobs:
   package:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 26
 

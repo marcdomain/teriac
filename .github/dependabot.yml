@@ -1,0 +1,14 @@
+# Keeps the pinned base images and actions current.
+version: 2
+updates:
+  - package-ecosystem: docker
+    directory: /
+    schedule: { interval: daily }
+    ignore:
+      - { dependency-name: node, update-types: [version-update:semver-major] }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }   # time for a hijacked release to be noticed
+    groups:
+      actions: { patterns: ["*"] }
