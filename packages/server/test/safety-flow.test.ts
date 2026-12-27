@@ -1045,6 +1045,8 @@ describe('restarts', () => {
     assert.equal(store.getRun(stuckPlan)!.status, 'failed');
     assert.match(store.getRun(stuckApply)!.output, /the server restarted while this ran/);
     assert.equal(store.getRun(plan.id)!.planPath, null, "the project's saved plan is dropped");
+    assert.equal(store.appliedUnmerged('github.com/acme/infra', 'envs/prod', 'default')!.pr, 1, 'a half-done apply keeps other PRs from applying');
+    assert.equal(store.latestRuns('github.com/acme/infra', 1, 'plan').find(r => r.project === 'envs/prod')!.planPath, null, 'its plan is used up');
     assert.equal(gh.checks.get('teriac: envs/prod')!.conclusion, 'cancelled');
     const msg = gh.lastReply();
     assert.match(msg, /teriac restarted while this PR had work running/);

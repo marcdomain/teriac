@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { AiResult, CodeComment } from './ai.ts';
+import { metrics } from './metrics.ts';
 
 export type RunKind = 'plan' | 'apply';
 export type RunStatus = 'queued' | 'running' | 'success' | 'failed';
@@ -247,6 +248,8 @@ export class Store {
     // The Metrics page reads runs by start time.
     this.db.exec('CREATE INDEX IF NOT EXISTS runs_started ON runs (started_at)');
     this.db.exec('CREATE INDEX IF NOT EXISTS audit_at ON audit (at)');
+    // Per-project history: delivery times and /metrics, without reading the logs.
+    this.db.exec('CREATE INDEX IF NOT EXISTS runs_project ON runs (repo, project, workspace, kind, id)');
   }
 
   close() { this.db.close(); }
@@ -287,6 +290,13 @@ export class Store {
     `).all(before) as Record<string, any>[]).map(toRun);
   }
 
+  // What nothing needs any more: teriac's copies of its comments on PRs closed before `before`
+  // (kept to spot tampering), and the minutes that schedules claimed. Returns the comments dropped.
+  prune(before: string): number {
+    this.db.prepare('DELETE FROM drift_claims WHERE minute < ?').run(before.slice(0, 16));
+    return Number(this.db.prepare('DELETE FROM bot_comments WHERE at < ? AND EXISTS (SELECT 1 FROM closed_prs c WHERE c.repo = bot_comments.repo AND c.pr = bot_comments.pr AND c.at < ?)').run(before, before).changes);
+  }
+
   // ---- restarts ----
 
   // Events that arrived while the server was shutting down, replayed on the next start.
@@ -297,6 +307,10 @@ export class Store {
     const rows = this.db.prepare('SELECT id, platform, event FROM pending_events ORDER BY id').all() as { id: number; platform: string; event: string }[];
     if (rows.length) this.db.prepare(`DELETE FROM pending_events WHERE id <= ?`).run(rows.at(-1)!.id);
     return rows.map(r => ({ platform: r.platform, event: JSON.parse(r.event) }));
+  }
+
+  pendingEventCount(): number {
+    return Number((this.db.prepare('SELECT count(*) AS n FROM pending_events').get() as { n: number }).n);
   }
 
   // Runs still marked running or queued: on start, these were cut short by a restart or crash.
@@ -649,6 +663,31 @@ export class Store {
     };
   }
 
+  // For /metrics, how long a successful apply took to get there (seconds):
+  //   planToApply: its plan finished → the apply started
+  //   lead: the PR's first run → now, for the PR's first successful apply of the project only
+  //   recovery: the project's first failed apply since its last good one → now
+  applyTimes(id: number): { planToApply: number | null; lead: number | null; recovery: number | null } | null {
+    const a = this.db.prepare("SELECT repo, pr, project, workspace, head_sha, started_at, finished_at FROM runs WHERE id = ? AND kind = 'apply' AND status = 'success'").get(id) as Record<string, any> | undefined;
+    if (!a) return null;
+    const first = (sql: string, ...args: (string | number)[]) => (this.db.prepare(sql).get(...args) as { at: string | null } | undefined)?.at ?? null;
+    const since = (from: string | null, to: string) => (from ? Math.max(0, (Date.parse(to) - Date.parse(from)) / 1000) : null);
+    const key = [a.repo, a.project, a.workspace];
+    const again = first("SELECT finished_at AS at FROM runs WHERE repo = ? AND project = ? AND workspace = ? AND kind = 'apply' AND status = 'success' AND pr = ? AND id < ? LIMIT 1", ...key, a.pr, id);
+    return {
+      planToApply: since(first("SELECT finished_at AS at FROM runs WHERE repo = ? AND project = ? AND workspace = ? AND kind = 'plan' AND status = 'success' AND has_changes = 1 AND pr = ? AND head_sha = ? AND id < ? ORDER BY id DESC LIMIT 1", ...key, a.pr, a.head_sha, id), a.started_at),
+      lead: again ? null : since(first('SELECT min(started_at) AS at FROM runs WHERE repo = ? AND pr = ?', a.repo, a.pr), a.finished_at),
+      recovery: since(first(`SELECT finished_at AS at FROM runs WHERE repo = ? AND project = ? AND workspace = ? AND kind = 'apply' AND status = 'failed' AND id < ?
+        AND id > coalesce((SELECT max(id) FROM runs WHERE repo = ? AND project = ? AND workspace = ? AND kind = 'apply' AND status = 'success' AND id < ?), 0) ORDER BY id LIMIT 1`, ...key, id, ...key, id), a.finished_at),
+    };
+  }
+
+  // The last finished run of each kind per project (no logs), for /metrics.
+  lastRunPerProject(): { repo: string; project: string; workspace: string; kind: RunKind; status: RunStatus; at: string }[] {
+    return this.db.prepare(`SELECT repo, project, workspace, kind, status, started_at AS at FROM runs
+      WHERE id IN (SELECT max(id) FROM runs WHERE status IN ('success', 'failed') GROUP BY repo, project, workspace, kind)`).all() as any[];
+  }
+
   // Newest successful apply of a project from any PR.
   // ---- applied but not merged: what's running differs from the base branch until the PR merges ----
 
@@ -658,6 +697,12 @@ export class Store {
   }
   appliedUnmerged(repo: string, project: string, workspace: string): { pr: number; user: string; at: string } | null {
     return this.getSetting(`applied:${repo}|${project}|${workspace}`);
+  }
+  unmergedApplies(): { repo: string; project: string; workspace: string; at: string }[] {
+    return (this.db.prepare("SELECT key, value FROM settings WHERE key >= 'applied:' AND key < 'applied;'").all() as { key: string; value: string }[]).map(r => {
+      const [repo, project, workspace] = r.key.slice('applied:'.length).split('|');
+      return { repo, project, workspace, at: (JSON.parse(r.value) as { at: string }).at };
+    });
   }
   // Clears a closed PR's marks; returns the projects it had applied.
   clearApplied(repo: string, pr: number): string[] {
@@ -792,6 +837,12 @@ export class Store {
     return Number(res.lastInsertRowid);
   }
 
+  // The newest result per project of these schedules, for /metrics.
+  latestDrift(scheduleKeys: string[]): { repo: string; branch: string; project: string; status: string; at: string }[] {
+    return this.db.prepare(`SELECT repo, branch, project, status, at FROM drift_runs WHERE id IN
+      (SELECT max(id) FROM drift_runs WHERE schedule_key IN (SELECT value FROM json_each(?)) GROUP BY schedule_key, project)`).all(JSON.stringify(scheduleKeys)) as any[];
+  }
+
   markNotified(ids: number[], result: string): void {
     const stmt = this.db.prepare('UPDATE drift_runs SET notified = ? WHERE id = ?');
     for (const id of ids) stmt.run(result, id);
@@ -809,6 +860,7 @@ export class Store {
   // ---- audit ----
 
   audit(e: Omit<AuditEntry, 'at'>): void {
+    metrics.inc('teriac_audit_events_total', { action: e.action, allowed: String(e.allowed) });
     this.db.prepare('INSERT INTO audit (at, repo, pr, user, action, project, allowed, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(now(), e.repo, e.pr, e.user, e.action, e.project, e.allowed ? 1 : 0, e.reason);
   }

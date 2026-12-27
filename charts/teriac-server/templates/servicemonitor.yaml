@@ -16,4 +16,8 @@ spec:
     - port: http
       path: /metrics
       interval: {{ .Values.serviceMonitor.interval }}
+      {{- with .Values.metrics.existingSecret }}
+      authorization:
+        credentials: { name: {{ . | quote }}, key: metrics-token }
+      {{- end }}
 {{- end }}

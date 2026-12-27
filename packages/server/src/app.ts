@@ -507,7 +507,10 @@ export class App {
     const byPr = new Map<string, Run[]>();
     for (const r of runs) {
       store.finishRun(r.id, { status: 'failed', engine: r.engine, summary: r.summary, output: `${r.output ? `${r.output}\n` : ''}[teriac] the server restarted while this ran, so it stopped here.` });
-      if (r.kind === 'plan') store.discardPlans(r.repo, r.pr, r.project).forEach(p => { rmSync(p, { force: true }); rmSync(`${p}.json`, { force: true }); });
+      // A half-done apply may have changed things: like any apply, its plan is used up and no other
+      // PR may apply the project until this one merges or closes, even if someone unlocks it.
+      if (r.kind === 'apply') store.markApplied(r.repo, r.project, r.workspace, r.pr, r.user);
+      store.discardPlans(r.repo, r.pr, r.project).forEach(p => { rmSync(p, { force: true }); rmSync(`${p}.json`, { force: true }); });
       store.audit({ repo: r.repo, pr: r.pr, user: r.user, action: `${r.kind}_interrupted`, project: r.project, allowed: false, reason: 'the server restarted while this ran' });
       byPr.set(`${r.repo}#${r.pr}`, [...(byPr.get(`${r.repo}#${r.pr}`) ?? []), r]);
     }
@@ -565,6 +568,7 @@ export class App {
     if (this.draining) return this.park(rawAdapter, event);
     if (event.kind === 'pr_opened' || event.kind === 'pr_updated') this.latestHead.set(key, event.pr.headSha);
     if (event.kind === 'pr_closed') this.latestHead.delete(key);
+    const received = Date.now();
     return this.queue.run(key, async () => {
       // Queued behind other work when shutdown began: run it after the restart instead.
       if (this.draining) return this.park(rawAdapter, event);
@@ -594,8 +598,11 @@ export class App {
           }
         }
       } catch (err) {
+        metrics.inc('teriac_event_failures_total', { kind: event.kind });
         log.error('event failed', { key, kind: event.kind, err });
         await adapter.comment(event.repo, number, `⚠️ teriac hit an error: ${(err as Error).message}`).catch(() => {});
+      } finally {
+        metrics.observe('teriac_event_seconds', { kind: event.kind }, (Date.now() - received) / 1000);
       }
     });
   }
@@ -958,6 +965,7 @@ export class App {
     try {
       await work();
     } catch (err) {
+      metrics.inc('teriac_event_failures_total', { kind: 'command' });
       log.error('command failed', { err });
       reply.say(`⚠️ teriac hit an error: ${(err as Error).message}`);
     }
@@ -1003,6 +1011,7 @@ export class App {
 
   private async runCommand(adapter: VcsAdapter, policy: RepoPolicy, repo: Repo, number: number, user: string, cmd: Command, reply: Reply) {
     const name = this.deps.config.commandNames[0];
+    metrics.inc('teriac_commands_total', { command: cmd.tool ?? cmd.verb });
     if (cmd.verb === 'help') {
       const oneAtATime = this.deps.config.requireApplyProject || policy.require_apply_project === true;
       return reply.say(helpText(name, oneAtATime, !!this.deps.ai?.has('ask'), !!this.deps.ai?.has('import')));
@@ -1191,6 +1200,18 @@ export class App {
     });
   }
 
+  // Counts a finished run for /metrics; never fails it.
+  private measure(runId: number, started: number) {
+    try {
+      const { store } = this.deps;
+      metrics.run(store.getRun(runId)!, (Date.now() - started) / 1000, this.waited.getStore()?.ms);
+      const t = store.applyTimes(runId);
+      if (t?.lead != null) metrics.observe('teriac_lead_time_seconds', {}, t.lead);
+      if (t?.planToApply != null) metrics.observe('teriac_plan_to_apply_seconds', {}, t.planToApply);
+      if (t?.recovery != null) metrics.observe('teriac_apply_recovery_seconds', {}, t.recovery);
+    } catch (err) { log.warn('could not record run metrics', { run: runId, err: (err as Error).message }); }
+  }
+
   private planPath(ctx: PrContext, project: Project) {
     return join(this.planDir(ctx.repo, ctx.pr.number), `${slug(project.name)}-${slug(project.workspace)}.tfplan`);
   }
@@ -1282,7 +1303,7 @@ export class App {
       live.end();
       this.runningPlans.get(group)?.delete(abort);
     }
-    metrics.observeRun('plan', store.getRun(runId)!.status, Date.now() - started);
+    this.measure(runId, started);
     await this.publishCheck(ctx, project, store.getRun(runId)!);
   }
 
@@ -1962,7 +1983,7 @@ export class App {
           store.audit({ repo: ctx.repoKey, pr: ctx.pr.number, user, action: 'apply', project: project.name, allowed: false, reason: `plan file ${now ? 'changed' : 'missing'} since it was reviewed (run ${plan.id})` });
           store.finishRun(runId, { status: 'failed', engine, output: `teriac refused to apply: the saved plan file ${now ? 'changed' : 'is missing'} since it was reviewed. Plan again (\`${config.commandNames[0]} plan -p ${project.name}\`), review it, then apply.` });
           live.end();
-          metrics.observeRun('apply', 'failed', Date.now() - started);
+          this.measure(runId, started);
           await this.publishCheck(ctx, project, store.getRun(runId)!);
           return;
         }
@@ -2002,7 +2023,7 @@ export class App {
       // run, its output and the apply's live output stay.
       this.forgetPlans(ctx.repoKey, ctx.pr.number, project.name, { keepLive: true });
     }
-    metrics.observeRun('apply', store.getRun(runId)!.status, Date.now() - started);
+    this.measure(runId, started);
     await this.publishCheck(ctx, project, store.getRun(runId)!);
   }
 

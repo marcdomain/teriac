@@ -1,6 +1,8 @@
 # teriac server: pull request automation for Terraform, OpenTofu and Terragrunt.
 # Tool binaries are downloaded on demand (checksum-verified) into /data.
-FROM node:26-trixie-slim AS deps
+# 26.15.1 is the first 26.x without CVE-2026-143945 (memory corruption in JSON.parse, reachable
+# without signing in). Pinned in full, so a cached older "26" is never used.
+FROM node:26.15.1-trixie-slim AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/server/package.json packages/server/
@@ -26,7 +28,7 @@ RUN set -eu; \
     install -m 0755 /tmp/rclone/*/rclone /usr/local/bin/rclone; \
     /usr/local/bin/rclone version | head -1
 
-FROM node:26-trixie-slim AS rootfs
+FROM node:26.15.1-trixie-slim AS rootfs
 # Security updates released since the base image was built, and git for clones and Terraform
 # module sources (over https).
 RUN apt-get update \

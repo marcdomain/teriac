@@ -1,6 +1,7 @@
 // Jobs that run every few minutes:
 // - log_retention_days: a PR's run logs are cleared that many days after its last apply
 //   (summaries, risk, people, times, metrics and the PR's comments stay);
+// - teriac's copies of its own comments go 30 days after their PR closes;
 // - remind_unmerged: a PR that was applied but is still open after `after_hours` gets one
 //   reminder, as a comment to whoever applied and/or in chat;
 // - key_rotation: when the GitHub App key in use is `every_days` old, a reminder with the
@@ -15,6 +16,7 @@ import { log } from './log.ts';
 
 const TICK_MS = 10 * 60_000;
 const HOUR = 3_600_000;
+const KEEP_CLOSED_DAYS = 30;
 
 export interface HousekeepingDeps {
   config: ServerConfig;
@@ -50,7 +52,9 @@ export class Housekeeper {
   stop() { if (this.timer) clearInterval(this.timer); }
 
   async tick(now = new Date()) {
-    return { expired: this.expireLogs(now), reminded: await this.remind(now), rotation: await this.keyRotation(now) };
+    const pruned = this.d.store.prune(new Date(now.getTime() - KEEP_CLOSED_DAYS * DAY).toISOString());
+    if (pruned) log.info('dropped copies of comments on old closed PRs', { comments: pruned });
+    return { pruned, expired: this.expireLogs(now), reminded: await this.remind(now), rotation: await this.keyRotation(now) };
   }
 
   // The age of a key counts from when teriac first saw it (GitHub doesn't say when it was made).

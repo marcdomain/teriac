@@ -3,6 +3,7 @@ import type { ChannelConfig, Person } from './config.ts';
 import type { Author } from './blame.ts';
 import type { ChangeAction } from './render.ts';
 import { addSecret, log } from './log.ts';
+import { metrics } from './metrics.ts';
 
 export interface DriftItem {
   address: string;
@@ -274,9 +275,11 @@ export const notifyAll = async (names: string[], channels: Record<string, Channe
     if (!channel) { results.push({ channel: name, ok: false, error: 'no such channel' }); continue; }
     try {
       await sendReport(name, channel, report, ctx);
+      metrics.inc('teriac_notifications_total', { type: channel.type, result: 'sent' });
       results.push({ channel: name, ok: true });
     } catch (err) {
       log.warn('notification failed', { channel: name, err });
+      metrics.inc('teriac_notifications_total', { type: channel.type, result: 'failed' });
       results.push({ channel: name, ok: false, error: (err as Error).message });
     }
   }
@@ -348,9 +351,11 @@ export const notifyText = async (names: string[], channels: Record<string, Chann
     if (!channel) { results.push({ channel: name, ok: false, error: 'no such channel' }); continue; }
     try {
       await sendText(name, channel, msg, ctx);
+      metrics.inc('teriac_notifications_total', { type: channel.type, result: 'sent' });
       results.push({ channel: name, ok: true });
     } catch (err) {
       log.warn('notification failed', { channel: name, event: msg.event, err });
+      metrics.inc('teriac_notifications_total', { type: channel.type, result: 'failed' });
       results.push({ channel: name, ok: false, error: (err as Error).message });
     }
   }

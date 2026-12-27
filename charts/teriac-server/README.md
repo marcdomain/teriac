@@ -98,6 +98,11 @@ HttpOnly cookies. The chart generates the signing key once and keeps it across u
 | `persistence.size` | `20Gi` | Checkouts, saved plans, binaries, provider cache, database |
 | `backup.enabled` | `false` | Back up the database on `backup.schedule` (cron) to the backend you fill in: `backup.backend.s3.bucket`, `backup.backend.gcs.bucket` or `backup.backend.azure.container`. Old backups: a lifecycle rule on the bucket. An empty volume is restored on start. See [Backups](../../packages/server/README.md#backups) |
 | `serviceMonitor.enabled` | `false` | Prometheus scraping of `/metrics` |
+| `grafanaDashboard.enabled` | `false` | A ConfigMap with the Grafana dashboards ([server](monitoring/teriac-server.json), [projects](monitoring/teriac-projects.json)), for Grafana's sidecar |
+| `prometheusRule.enabled` | `false` | [Alert rules](monitoring/alerts.yaml) for the Prometheus Operator |
+| `metrics.projects` | `false` | Series per repo and project on `/metrics`, for the projects dashboard |
+| `metrics.users` | `false` | Those series also say who ran it, for the Person filter |
+| `metrics.existingSecret` | | Secret with key `metrics-token`: `/metrics` then needs it (the ServiceMonitor sends it) |
 | `ai.provider` | `""` | AI help from Claude: `anthropic` (with `ai.existingSecret`), `bedrock`, `vertex` or `foundry`. Plan reviews, fixes for failed runs, drift decisions, `teriac ask`, policy drafts, and code for `teriac adopt`. See [AI help](../../packages/server/README.md#ai-help) |
 | `cloudRoles.signingKeySecret` | `""` | Cloud roles per project (`cloud:` in `repos`): plans and applies get short-lived credentials for the role you set, from a token teriac signs. The key is made on first use; or a Secret with key `private-key`. See [Cloud roles per project](../../packages/server/README.md#cloud-roles-per-project) |
 | `podDisruptionBudget.enabled` | `false` | Stop node drains from interrupting an apply |

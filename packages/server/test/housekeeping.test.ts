@@ -134,3 +134,19 @@ test('chat channels get their own link and bold syntax; Teams gets buttons', asy
   assert.equal(bodies[0].text, '*T*\n*1.* In the <https://x.test/a|App settings>, go.');
   assert.deepEqual(bodies[1].attachments[0].content.actions, [{ type: 'Action.OpenUrl', title: 'Open App settings', url: 'https://x.test/a' }]);
 });
+
+test('copies of teriac comments go 30 days after their PR closes; open PRs keep theirs', async () => {
+  const now = new Date();
+  const store = new Store(':memory:');
+  for (const [pr, id] of [[1, 'old'], [2, 'recent'], [3, 'open']] as const) store.rememberBotComment(REPO, pr, id, 'plan');
+  (store as any).db.prepare('UPDATE bot_comments SET at = ?').run(new Date(now.getTime() - 60 * 24 * HOUR).toISOString());
+  store.markPrClosed(REPO, 1, true, new Date(now.getTime() - 31 * 24 * HOUR).toISOString());
+  store.markPrClosed(REPO, 2, true, new Date(now.getTime() - 5 * 24 * HOUR).toISOString());
+  const minute = (days: number) => new Date(now.getTime() - days * 24 * HOUR).toISOString().slice(0, 16);
+  store.claimDrift('k', minute(40));
+  store.claimDrift('k', minute(1));
+  const r = await new Housekeeper({ config: config({}), store, adapterFor: () => undefined }).tick(now);
+  assert.equal(r.pruned, 1);
+  assert.deepEqual(['old', 'recent', 'open'].map(id => !!store.botComment(REPO, id)), [false, true, true]);
+  assert.equal(store.claimDrift('k', minute(1)), false, 'a recent minute stays claimed');
+});

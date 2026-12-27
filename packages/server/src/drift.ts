@@ -20,6 +20,7 @@ import { notifyAll, type DriftReport, type ProjectDrift } from './notify.ts';
 import { matchGlob } from './glob.ts';
 import { KeyedQueue, rememberOwnPr, withCloud } from './app.ts';
 import { withSession, type TokenIssuer } from './cloud.ts';
+import { metrics } from './metrics.ts';
 import { log } from './log.ts';
 
 export interface ScheduleEntry {
@@ -155,7 +156,13 @@ export class DriftScheduler {
 
   // One run of one schedule (also used for "run now").
   run(e: ScheduleEntry): Promise<DriftResult> {
-    return this.queue.run(`${e.repo.host}/${e.repo.fullName}@${e.branch}`, () => this.execute(e));
+    return this.queue.run(`${e.repo.host}/${e.repo.fullName}@${e.branch}`, async () => {
+      const started = Date.now();
+      try { return await this.execute(e); } catch (err) {
+        metrics.inc('teriac_drift_run_failures_total');
+        throw err;
+      } finally { metrics.observe('teriac_drift_run_seconds', {}, (Date.now() - started) / 1000); }
+    });
   }
 
   private async execute(e: ScheduleEntry): Promise<DriftResult> {
@@ -187,9 +194,11 @@ export class DriftScheduler {
     for (const f of findings) {
       const fp = fingerprint(f);
       if (store.lastDriftFingerprint(e.key, f.project) !== fp) changed = true;
+      const status = f.error ? 'error' : f.drift.length || (f.pending && Object.values(f.pending).some(Boolean)) ? 'drift' : 'clean';
+      metrics.inc('teriac_drift_checks_total', { result: status });
       ids.push(store.saveDrift({
         scheduleKey: e.key, repo: repoKey, branch: e.branch, sha, project: f.project,
-        status: f.error ? 'error' : f.drift.length || (f.pending && Object.values(f.pending).some(Boolean)) ? 'drift' : 'clean',
+        status,
         fingerprint: fp, finding: JSON.stringify(f),
       }));
     }

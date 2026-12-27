@@ -124,6 +124,10 @@ copied one into an attribute Terraform doesn't mark.
 | `TERIAC_REDELIVER_MISSED` | `true` | After a restart, ask GitHub to resend webhooks that failed while teriac was down; see [Restarts and upgrades](#restarts-and-upgrades) |
 | `TERIAC_REDELIVER_WINDOW_MINUTES` | `60` | Only resend webhooks this recent |
 | `TERIAC_LOG_RETENTION_DAYS` | | Clear run logs this many days after a PR's last apply. Summaries, metrics and PR comments stay. Per repo: `log_retention_days` |
+| `TERIAC_TRUSTED_PROXIES` | `1` | Proxies in front of teriac, so the sign-in limit counts the real address: `1` for an ingress, `2` for a CDN and an ingress, `0` for none |
+| `TERIAC_METRICS_PROJECTS` | `false` | Series per repo and project on `/metrics` |
+| `TERIAC_METRICS_USERS` | `false` | Those series also say who ran it (turns them on) |
+| `TERIAC_METRICS_TOKEN` or `_FILE` | | `/metrics` then needs this bearer token |
 | `TERIAC_GITHUB_CLIENT_ID` | | The App's client ID: names the App when teriac signs in to GitHub, and enables "Sign in with GitHub" with the secret below |
 | `TERIAC_GITHUB_CLIENT_SECRET` | | Turns on "Sign in with GitHub" for the dashboard; see [Dashboard](#dashboard) |
 | `TERIAC_GITHUB_PRIVATE_KEY_NEXT`, `TERIAC_GITHUB_WEBHOOK_SECRET_NEXT` | | A new App key or webhook secret during a rotation; see [Rotating the GitHub App key](#rotating-the-github-app-key) |
@@ -1017,4 +1021,141 @@ token, or yourself when signed in with GitHub (password and SSO users can't). Th
 permissions and the PR's approvals, locks and freezes apply, as for a comment. The answer is
 `202 Accepted`; teriac posts the result on the PR, saying it came from the API and for whom.
 
-`/healthz`, `/readyz` and `/metrics` (Prometheus) are open.
+`/healthz`, `/readyz` and `/metrics` are open (see [Prometheus metrics](#prometheus-metrics)).
+
+## Prometheus metrics
+
+`/metrics` works with Prometheus, Grafana Mimir, or anything that reads the Prometheus text format.
+Counters and histograms start again at zero when teriac restarts, which `rate()` and `increase()`
+handle; gauges are read at each scrape. A new counter series shows 0 for its first minute, so
+that `increase()` counts its first event.
+
+`/metrics` is open, and by default names no repo, project or person. Three settings change that:
+
+- `TERIAC_METRICS_PROJECTS=true` (chart: `metrics.projects`) adds the `teriac_project_*` series, a few
+  per project and workspace.
+- `TERIAC_METRICS_USERS=true` (chart: `metrics.users`) also puts who ran it on them. More people mean
+  more series: one per person, project and result that occurs.
+- `TERIAC_METRICS_TOKEN` or `TERIAC_METRICS_TOKEN_FILE` (chart: `metrics.existingSecret`) makes scrapes
+  send `Authorization: Bearer <token>`. Set it when project series are on and teriac is reachable
+  from outside.
+
+### Grafana dashboards and alerts
+
+Everything is in [`charts/teriac-server/monitoring/`](../../charts/teriac-server/monitoring), to use as it is or copy and change:
+
+- [`teriac-server.json`](../../charts/teriac-server/monitoring/teriac-server.json): health, runs, delivery, guardrails, drift, GitHub, AI
+  and the server itself.
+- [`teriac-projects.json`](../../charts/teriac-server/monitoring/teriac-projects.json): runs, people and resources, with filters for repo,
+  project, workspace, person, plan or apply, result, engine version, resource type and kind of change.
+  Needs `TERIAC_METRICS_PROJECTS=true`, and `TERIAC_METRICS_USERS=true` for people.
+- [`alerts.yaml`](../../charts/teriac-server/monitoring/alerts.yaml): 27 alert rules, for Prometheus's `rule_files` or `mimirtool rules load`.
+
+Import the dashboards in Grafana (Dashboards → New → Import) and pick your Prometheus or Mimir data
+source. With Helm, `grafanaDashboard.enabled` installs both through Grafana's sidecar, and
+`prometheusRule.enabled` the alerts through the Prometheus Operator. **More filters** on either
+dashboard takes any label.
+
+Drawn from the dashboard files with sample data (not Grafana screenshots):
+
+![Runs](../../charts/teriac-server/monitoring/teriac-server-3-runs.png)
+![Projects and people](../../charts/teriac-server/monitoring/teriac-projects-2-runs.png)
+
+### Queries and settings
+
+Queries to start from:
+
+```promql
+# Failed applies, share over a day
+sum(increase(teriac_runs_total{kind="apply",status="failed"}[1d])) / sum(increase(teriac_runs_total{kind="apply"}[1d]))
+# Plan time, 95th percentile
+histogram_quantile(0.95, sum by (le) (rate(teriac_run_seconds_bucket{kind="plan"}[30m])))
+# PR to applied, median over a week
+histogram_quantile(0.5, sum by (le) (increase(teriac_lead_time_seconds_bucket[7d])))
+# Alert: runs keep waiting (raise TERIAC_PARALLELISM)
+min_over_time(teriac_run_queue_length[15m]) > 0
+# Alert: applied but not merged for over a day
+time() - teriac_oldest_unmerged_apply_timestamp_seconds > 86400
+# Alert: under 10% of GitHub's rate limit left
+teriac_github_rate_limit_remaining / teriac_github_rate_limit < 0.1
+# Alert: data volume over 90% full
+teriac_data_free_bytes / teriac_data_size_bytes < 0.1
+```
+
+A cancelled plan counts as `failed`. Runs cut short by a restart are only in
+`teriac_audit_events_total` (`plan_interrupted`, `apply_interrupted`).
+
+| Metric | Type | Labels | |
+| --- | --- | --- | --- |
+| `teriac_runs_total` | counter | `kind`, `status` | Plan and apply runs by result. |
+| `teriac_run_seconds` | histogram | `kind` | Time spent per run. |
+| `teriac_run_queue_seconds` | histogram | `kind` | Time a run waited for a free slot before it started. |
+| `teriac_run_cpu_seconds_total` | counter | `kind` | CPU time used by Terraform, Terragrunt and providers. |
+| `teriac_run_peak_memory_bytes` | histogram | `kind` | Peak memory of a run, all its processes together. |
+| `teriac_run_slots` | gauge |  | Runs that may go at once (TERIAC_PARALLELISM). |
+| `teriac_run_slots_busy` | gauge |  | Run slots in use now (plans, applies, commands, drift checks). |
+| `teriac_run_queue_length` | gauge |  | Runs waiting for a slot now. |
+| `teriac_plan_results_total` | counter | `result` | Successful plans by outcome; destroys: it deletes or replaces something. |
+| `teriac_planned_resources_total` | counter | `action` | Resource changes in successful plans. |
+| `teriac_applied_resources_total` | counter | `action` | Resources changed by applies. |
+| `teriac_lead_time_seconds` | histogram |  | From a PR's first run to a project's first successful apply. |
+| `teriac_plan_to_apply_seconds` | histogram |  | From a finished plan to the start of its apply: review and approval time. |
+| `teriac_apply_recovery_seconds` | histogram |  | From a project's first failed apply to its next successful one. |
+| `teriac_plan_risk_total` | counter | `level` | Successful plans by risk level. |
+| `teriac_policy_findings_total` | counter | `severity`, `mode` | Policy findings on plans. |
+| `teriac_secrets_found_total` | counter | `kind` | Runs whose output had something that looks like a secret (hidden). |
+| `teriac_audit_events_total` | counter | `action`, `allowed` | Audit log entries: who was allowed or refused what. |
+| `teriac_applies_paused` | gauge |  | 1 while all applies are paused from the dashboard. |
+| `teriac_emergency_grants_active` | gauge |  | Emergency access grants in force. |
+| `teriac_locks` | gauge |  | Project locks held. |
+| `teriac_oldest_lock_timestamp_seconds` | gauge |  | When the oldest lock was taken. |
+| `teriac_unmerged_applies` | gauge |  | Projects applied from a PR that is not merged or closed yet. |
+| `teriac_oldest_unmerged_apply_timestamp_seconds` | gauge |  | When the oldest unmerged apply ran. |
+| `teriac_drift_checks_total` | counter | `result` | Drift checks of a project, by result. |
+| `teriac_drift_run_failures_total` | counter |  | Drift schedules that failed before checking any project. |
+| `teriac_drift_run_seconds` | histogram |  | Time a whole drift schedule took. |
+| `teriac_drift_schedules` | gauge |  | Drift schedules loaded. |
+| `teriac_drift_projects` | gauge | `status` | Projects by the result of their latest drift check. |
+| `teriac_drift_last_check_timestamp_seconds` | gauge |  | When a drift check last finished. |
+| `teriac_webhooks_total` | counter | `platform`, `kind` | Webhooks received. |
+| `teriac_webhooks_rejected_total` | counter | `platform` | Webhooks refused for a bad signature. |
+| `teriac_event_seconds` | histogram | `kind` | Time to handle an event, waiting included. |
+| `teriac_event_failures_total` | counter | `kind` | Events that ended in an unexpected error. |
+| `teriac_commands_total` | counter | `command` | PR commands run (teriac plan, apply, ...). |
+| `teriac_github_requests_total` | counter | `code` | GitHub API requests by HTTP status; error: no answer. |
+| `teriac_github_request_seconds` | histogram |  | GitHub API response time. |
+| `teriac_github_rate_limit` | gauge | `installation`, `resource` | GitHub API requests allowed per window. |
+| `teriac_github_rate_limit_remaining` | gauge | `installation`, `resource` | GitHub API requests left in this window. |
+| `teriac_github_rate_limit_reset_timestamp_seconds` | gauge | `installation`, `resource` | When the GitHub API window resets. |
+| `teriac_notifications_total` | counter | `type`, `result` | Chat and webhook notifications, by channel type and result. |
+| `teriac_ai_requests_total` | counter | `feature`, `model`, `result` | AI requests by feature and result. |
+| `teriac_ai_request_seconds` | histogram | `feature` | AI response time. |
+| `teriac_ai_tokens_total` | counter | `type`, `model` | AI tokens used. |
+| `teriac_build_info` | gauge | `version`, `node` | Always 1; the version is in the labels. |
+| `teriac_ready` | gauge |  | 1 when /readyz says ready. |
+| `teriac_http_requests_total` | counter | `method`, `route`, `code` | HTTP requests by route and status. |
+| `teriac_http_request_seconds` | histogram | `route` | HTTP response time (live output streams left out). |
+| `teriac_logins_total` | counter | `via`, `result` | Dashboard sign-ins. |
+| `teriac_pending_events` | gauge |  | Events saved at shutdown, waiting to be replayed. |
+| `teriac_database_size_bytes` | gauge |  | Size of the SQLite database. |
+| `teriac_data_free_bytes` | gauge |  | Free space on the data volume. |
+| `teriac_data_size_bytes` | gauge |  | Size of the data volume. |
+| `process_start_time_seconds` | gauge |  | When the server started. |
+| `process_cpu_seconds_total` | counter |  | CPU time used by the server itself. |
+| `process_resident_memory_bytes` | gauge |  | Memory used by the server itself. |
+| `nodejs_heap_size_used_bytes` | gauge |  | JavaScript heap in use. |
+| `nodejs_eventloop_lag_p99_seconds` | gauge |  | Event loop delay since the last scrape, 99th percentile. |
+| `teriac_backup_last_ok` | gauge |  | 1 when the last backup worked. |
+| `teriac_backup_last_success_timestamp_seconds` | gauge |  | When a backup last worked; 0: never. |
+| `teriac_backup_last_size_bytes` | gauge |  | Size of the last good backup. |
+| `teriac_backup_last_duration_seconds` | gauge |  | Time the last backup took. |
+| `teriac_project_runs_total` | counter | `repo`, `project`, `workspace`, `user`, `kind`, `status`, `engine` | Runs per project. |
+| `teriac_project_run_seconds_total` | counter | `repo`, `project`, `workspace`, `user`, `kind`, `status`, `engine` | Time spent on runs per project. |
+| `teriac_project_resources_total` | counter | `repo`, `project`, `workspace`, `user`, `kind`, `resource_type`, `action` | Resource changes by resource type. kind plan: proposed by successful plans; apply: done by successful applies. |
+| `teriac_project_plan_risk_total` | counter | `repo`, `project`, `workspace`, `user`, `level` | Successful plans per project by risk level. |
+| `teriac_project_policy_findings_total` | counter | `repo`, `project`, `workspace`, `user`, `rule`, `severity` | Policy findings per project by rule. |
+| `teriac_project_last_run_timestamp_seconds` | gauge | `repo`, `project`, `workspace`, `kind` | When a project's last run of this kind started. |
+| `teriac_project_last_run_ok` | gauge | `repo`, `project`, `workspace`, `kind` | 1 when a project's last finished run of this kind worked. |
+| `teriac_project_locked` | gauge | `repo`, `project`, `workspace` | 1 while a PR holds the project; no series otherwise. |
+| `teriac_project_unmerged_apply_timestamp_seconds` | gauge | `repo`, `project`, `workspace` | When an apply that is not merged yet ran. |
+| `teriac_project_drifted` | gauge | `repo`, `project`, `branch` | 1 when the latest drift check found drift, 0 when clean; no series when it failed. |
