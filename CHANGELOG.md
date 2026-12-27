@@ -6,6 +6,7 @@ Each version ships the CLI on npm (`@marcdomain/teriac`) and teriac server's ima
 
 - **Security, upgrade the server:**
   - The image uses Node 26.15.1, which fixes CVE-2026-143945 (critical: memory corruption in `JSON.parse`). Running from source needs Node 26.15.1 or newer.
+  - rclone 1.76.1 (backups), built with a Go version without its December CVEs.
   - A malformed request path could stop the server without signing in. It now gets a 400.
   - The sign-in limit per address can no longer be dodged with a made-up `X-Forwarded-For`, its memory use is capped, and only failed attempts count towards it. Behind two proxies (a CDN and an ingress), set `TERIAC_TRUSTED_PROXIES=2` (chart: `config.trustedProxies`).
 - **Two Grafana dashboards and 27 alert rules**, ready to use or build on, for Prometheus or Mimir: teriac server, and projects with filters for repo, project, person, resource type and more. [Files and pictures](https://github.com/marcdomain/teriac/tree/main/charts/teriac-server/monitoring). Chart: `grafanaDashboard.enabled`, `prometheusRule.enabled`.

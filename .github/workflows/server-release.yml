@@ -53,6 +53,7 @@ jobs:
           only-fixed: true
           fail-build: true
           output-format: table
+          config: .github/grype.yaml
 
   image:
     needs: [verify, test]

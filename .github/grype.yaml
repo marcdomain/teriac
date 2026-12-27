@@ -1,0 +1,9 @@
+# Findings the image scans may pass, each with why. Tied to one version, so an exception ends
+# by itself when that package is updated.
+ignore:
+  # In rclone 1.76.1 (the newest). A malicious host name can use a lot of CPU, but teriac's rclone
+  # only talks to the backup storage in the server's own settings.
+  - vulnerability: GO-2026-7051
+    package:
+      name: golang.org/x/net
+      version: v0.62.0
