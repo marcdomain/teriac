@@ -78,6 +78,29 @@ jobs:
       - name: Test
         run: npm test --workspace teriac-server
 
+  arm64-emulated:
+    name: arm64 image builds as in a release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - run: docker buildx build --platform linux/arm64 .
+
+  arm64:
+    name: arm64 image runs on ARM
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: docker build -t teriac-server:ci .
+      - name: No package is built for one platform only (the Dockerfile relies on it)
+        run: |
+          id=$(docker create teriac-server:ci) && docker cp -q "$id:/app/node_modules" /tmp/nm && docker rm "$id" > /dev/null
+          found=$(find /tmp/nm -name '*.node' -o -name '*.so' -o -name binding.gyp)
+          if [ -n "$found" ]; then echo "$found"; exit 1; fi
+      - name: End-to-end (mock GitHub, real git and terraform)
+        run: packages/server/e2e/run.sh teriac-server:ci
+
   server-image:
     name: teriac-server image, e2e and Helm on kind
     runs-on: ubuntu-latest

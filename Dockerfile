@@ -2,7 +2,9 @@
 # Tool binaries are downloaded on demand (checksum-verified) into /data.
 # 26.15.1 is the first 26.x without CVE-2026-143945 (memory corruption in JSON.parse, reachable
 # without signing in). Pinned in full, so a cached older "26" is never used.
-FROM node:26.15.1-trixie-slim AS deps
+# The dependencies are plain JavaScript, the same on every platform, so they are installed on the
+# building machine's own: npm crashes under emulation (QEMU, illegal instruction) for arm64.
+FROM --platform=$BUILDPLATFORM node:26.15.1-trixie-slim AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/server/package.json packages/server/
